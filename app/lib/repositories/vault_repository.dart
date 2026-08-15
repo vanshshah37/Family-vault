@@ -81,17 +81,33 @@ class VaultRepository {
   /// Requires the collection-group index on `members.uid` and a
   /// `rules_version = '2'` Security Rule matching
   /// `{path=**}/members/{memberId}` (see firestore.rules).
+  ///
+  /// Root-cause fix: explicitly requires `Source.server` rather than
+  /// leaving this at Firestore's default (`Source.DEFAULT`, which tries
+  /// the server but silently falls back to the local cache if it decides
+  /// the server "can't be reached yet" — a real, documented behavior,
+  /// not a hypothetical one). On a cold app start, this query can run
+  /// before the Firestore connection has finished establishing, and
+  /// since a collection-group query spanning every vault's `members`
+  /// subcollection has never been cached on this device before, that
+  /// fallback returns a genuinely empty, non-error result — which
+  /// [VaultGateScreen] would have no way to distinguish from "this user
+  /// really has zero memberships." Forcing `Source.server` here removes
+  /// that ambiguity entirely: this call now either returns the real
+  /// server answer or throws (which the caller already handles as a
+  /// proper error state), and never silently substitutes an empty cache.
   Future<List<VaultMembership>> loadMemberships(String uid) async {
     final memberDocs = await _firestore
         .collectionGroup('members')
         .where('uid', isEqualTo: uid)
-        .get();
+        .get(const GetOptions(source: Source.server));
 
     final memberships = <VaultMembership>[];
     for (final memberDoc in memberDocs.docs) {
       final vaultRef = memberDoc.reference.parent.parent;
       if (vaultRef == null) continue;
-      final vaultSnap = await vaultRef.get();
+      final vaultSnap =
+          await vaultRef.get(const GetOptions(source: Source.server));
       if (!vaultSnap.exists) continue;
       memberships.add(
         VaultMembership(
