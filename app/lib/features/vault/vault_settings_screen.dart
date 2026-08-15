@@ -2,7 +2,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
-import '../../features/auth/sign_in_screen.dart';
+import '../../features/auth/auth_gate_screen.dart';
 import '../../models/family_vault.dart';
 import '../../models/vault_join_request.dart';
 import '../../models/vault_member.dart';
@@ -10,6 +10,7 @@ import '../../navigation/app_router.dart';
 import '../../repositories/vault_repository.dart';
 import '../../services/auth_service.dart';
 import '../../services/vault_lock_controller.dart';
+import 'vault_gate_screen.dart';
 
 /// Single vault-management surface reached via the one approved
 /// Dashboard AppBar action (final design item 4 — renamed from
@@ -135,6 +136,26 @@ class _VaultSettingsScreenState extends State<VaultSettingsScreen> {
     }
   }
 
+  /// Bug fix: restores the ability to reach vault selection again from
+  /// inside an active vault — no path back to [VaultGateScreen] existed
+  /// anywhere except signing out entirely. Re-runs the membership query
+  /// fresh (so a newly created/joined vault, or a newly accepted join
+  /// request, is picked up immediately) without touching Firebase auth
+  /// state at all — signing out and this are two distinct actions.
+  void _handleSwitchVault() {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(
+        builder: (_) => VaultGateScreen(
+          uid: user.uid,
+          displayName: user.displayName ?? 'Family Member',
+        ),
+      ),
+      (route) => false,
+    );
+  }
+
   Future<void> _signOut() async {
     await _authService.signOut();
     // Phase 13: explicit safety net alongside VaultSecurityOverlay's
@@ -145,8 +166,23 @@ class _VaultSettingsScreenState extends State<VaultSettingsScreen> {
     // already handled it by the time this line runs.
     VaultLockController.instance.lock();
     if (!mounted) return;
+    // Bug fix: this previously pushed a bare SignInScreen() directly.
+    // SignInScreen does nothing itself after a successful sign-in — it
+    // relies entirely on AuthGateScreen's StreamBuilder reacting to the
+    // auth-state change and swapping to VaultGateScreen. But
+    // AuthGateScreen only ever exists once, as the app's initial route
+    // (MaterialApp's `home:`) — VaultGateScreen's own earlier
+    // pushReplacement() already replaced it with HomeScreen the first
+    // time this vault was opened. Combined with `(route) => false`
+    // here removing every remaining route, AuthGateScreen ends up gone
+    // from the Navigator entirely, leaving a "dead" SignInScreen that
+    // nothing can ever navigate away from on a later sign-in — the
+    // user would appear permanently stuck outside any vault. Pushing
+    // AuthGateScreen itself (instead of SignInScreen directly) restores
+    // that reactive listener, so signing back in correctly reaches
+    // VaultGateScreen again.
     Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const SignInScreen()),
+      MaterialPageRoute(builder: (_) => const AuthGateScreen()),
       (route) => false,
     );
   }
@@ -178,6 +214,16 @@ class _VaultSettingsScreenState extends State<VaultSettingsScreen> {
                     const SizedBox(height: 24),
                     _buildPendingRequestsSection(),
                   ],
+                  const SizedBox(height: 24),
+                  Card(
+                    child: ListTile(
+                      leading: const Icon(Icons.swap_horiz_rounded),
+                      title: const Text('Switch Vault'),
+                      subtitle: const Text('Create, join, or select a different vault'),
+                      trailing: const Icon(Icons.chevron_right_rounded),
+                      onTap: _handleSwitchVault,
+                    ),
+                  ),
                   const SizedBox(height: 24),
                   Card(
                     child: ListTile(
