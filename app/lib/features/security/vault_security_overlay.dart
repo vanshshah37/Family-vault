@@ -5,8 +5,21 @@ import 'package:flutter/material.dart';
 
 import '../../services/vault_lock_controller.dart';
 import '../../widgets/activity_detector.dart';
+import '../auth/auth_gate_screen.dart';
 import 'lock_screen.dart';
 import 'pin_setup_screen.dart';
+
+/// Bug fix: gives this overlay's sign-out listener below a way to reset
+/// the app's Navigator, since it's the one place that reliably has
+/// access to it — `LockScreen`'s own Sign Out button cannot safely call
+/// `Navigator.of(context)` at all (it renders as a sibling of the
+/// Navigator inside this overlay's `Stack`, not a descendant of it), and
+/// `AuthGateScreen` (the screen every sign-out needs to land back on, so
+/// its `authStateChanges()` listener exists again to react to the next
+/// sign-in) is only ever the app's very first route — already replaced
+/// by the time a user has reached any vault content. Assigned to
+/// `MaterialApp.navigatorKey` in `main.dart`.
+final GlobalKey<NavigatorState> vaultNavigatorKey = GlobalKey<NavigatorState>();
 
 /// The single insertion point for Phase 13's vault lock — wired in
 /// once via `MaterialApp.builder` in `main.dart`, wrapping the ENTIRE
@@ -57,6 +70,10 @@ class _VaultSecurityOverlayState extends State<VaultSecurityOverlay> {
         FirebaseAuth.instance.authStateChanges().listen((user) {
       if (user == null) {
         VaultLockController.instance.lock();
+        vaultNavigatorKey.currentState?.pushAndRemoveUntil(
+          MaterialPageRoute(builder: (_) => const AuthGateScreen()),
+          (route) => false,
+        );
       }
       if (mounted) {
         setState(() => _currentUser = user);
