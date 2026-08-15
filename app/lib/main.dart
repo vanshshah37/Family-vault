@@ -55,6 +55,7 @@ class FamilyVaultApp extends StatelessWidget {
       title: 'Family Vault',
       debugShowCheckedModeBanner: false,
       theme: AppTheme.lightTheme,
+      navigatorKey: vaultNavigatorKey,
       // Phase 11: was `const HomeScreen()`. The Dashboard is now reached
       // only after authentication + vault-membership resolution — see
       // AuthGateScreen → VaultGateScreen → HomeScreen(vaultId: ...).
