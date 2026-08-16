@@ -22,11 +22,13 @@ class ReviewEntryScreen extends StatelessWidget {
     super.key,
     required this.category,
     required this.owner,
+    required this.vaultId,
     required this.values,
   });
 
   final String category;
   final String owner;
+  final String vaultId;
   final List<EntryValue> values;
 
   @override
@@ -104,13 +106,14 @@ class ReviewEntryScreen extends StatelessWidget {
       for (final entry in values) entry.field: entry.value,
     };
     final entry = Entry.create(
+      vaultId: vaultId,
       category: category,
       owner: owner,
       values: fieldValues,
     );
 
     try {
-      await EntryRepository().saveEntry(entry);
+      await EntryRepository(vaultId: vaultId).saveEntry(entry);
       if (!context.mounted) return;
       Navigator.popUntil(context, (route) => route.isFirst);
     } catch (_) {
