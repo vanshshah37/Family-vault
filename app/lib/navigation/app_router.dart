@@ -40,26 +40,33 @@ import '../features/vault/vault_settings_screen.dart';
 class AppRouter {
   AppRouter._();
 
-  static Future<void> openEntryList(BuildContext context, String category) {
+  static Future<void> openEntryList(
+    BuildContext context,
+    String category,
+    String vaultId,
+  ) {
     return Navigator.push(
       context,
       MaterialPageRoute(
-        builder: (_) => EntryListScreen(category: category),
+        builder: (_) => EntryListScreen(category: category, vaultId: vaultId),
       ),
     );
   }
 
-  static void openSearch(BuildContext context) {
+  static void openSearch(BuildContext context, String vaultId) {
     Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const SearchScreen()),
+      MaterialPageRoute(builder: (_) => SearchScreen(vaultId: vaultId)),
     );
   }
 
-  static Future<void> openUniversalEntry(BuildContext context) {
+  static Future<void> openUniversalEntry(
+    BuildContext context,
+    String vaultId,
+  ) {
     return Navigator.push(
       context,
-      MaterialPageRoute(builder: (_) => const UniversalEntryScreen()),
+      MaterialPageRoute(builder: (_) => UniversalEntryScreen(vaultId: vaultId)),
     );
   }
 
