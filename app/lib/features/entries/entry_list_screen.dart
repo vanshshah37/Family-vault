@@ -29,9 +29,14 @@ import 'entry_details_screen.dart';
 /// already-loaded, already-category-filtered list, the same way
 /// filtering itself already worked.
 class EntryListScreen extends StatefulWidget {
-  const EntryListScreen({super.key, required this.category});
+  const EntryListScreen({
+    super.key,
+    required this.category,
+    required this.vaultId,
+  });
 
   final String category;
+  final String vaultId;
 
   @override
   State<EntryListScreen> createState() => _EntryListScreenState();
@@ -53,7 +58,7 @@ class _EntryListScreenState extends State<EntryListScreen> {
   }
 
   Future<List<Entry>> _loadEntries() async {
-    final all = await EntryRepository().loadEntries();
+    final all = await EntryRepository(vaultId: widget.vaultId).loadEntries();
     final filtered =
         all.where((entry) => entry.category == widget.category).toList();
     return EntrySorter.sort(filtered, _sortOption);
