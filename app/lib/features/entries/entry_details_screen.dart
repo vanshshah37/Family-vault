@@ -320,7 +320,7 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
     setState(() => _isDeleting = true);
 
     try {
-      await EntryRepository().deleteEntry(_entry.id!);
+      await EntryRepository(vaultId: _entry.vaultId).deleteEntry(_entry.id!);
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('✓ Entry Deleted')),
