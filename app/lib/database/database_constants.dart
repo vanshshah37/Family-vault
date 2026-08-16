@@ -10,11 +10,12 @@ class DatabaseConstants {
   DatabaseConstants._();
 
   static const String databaseName = 'family_vault.db';
-  static const int databaseVersion = 1;
+  static const int databaseVersion = 2;
 
   static const String entriesTable = 'entries';
 
   static const String columnId = 'id';
+  static const String columnVaultId = 'vaultId';
   static const String columnCategory = 'category';
   static const String columnOwner = 'owner';
   static const String columnCreatedAt = 'createdAt';
