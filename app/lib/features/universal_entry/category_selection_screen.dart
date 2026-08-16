@@ -11,7 +11,9 @@ import 'owner_selection_screen.dart';
 /// [OwnerSelectionScreen], passing the chosen category via a constructor
 /// parameter — no providers, models, or global state.
 class CategorySelectionScreen extends StatelessWidget {
-  const CategorySelectionScreen({super.key});
+  const CategorySelectionScreen({super.key, required this.vaultId});
+
+  final String vaultId;
 
   @override
   Widget build(BuildContext context) {
@@ -38,6 +40,7 @@ class CategorySelectionScreen extends StatelessWidget {
                   MaterialPageRoute(
                     builder: (_) => OwnerSelectionScreen(
                       category: category.label,
+                      vaultId: vaultId,
                     ),
                   ),
                 );
