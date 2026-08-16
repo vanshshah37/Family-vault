@@ -13,9 +13,14 @@ import 'dynamic_entry_screen.dart';
 /// screen builds its two tappable tiles via a private helper method to
 /// avoid duplicating the tile layout inline twice.
 class OwnerSelectionScreen extends StatelessWidget {
-  const OwnerSelectionScreen({super.key, required this.category});
+  const OwnerSelectionScreen({
+    super.key,
+    required this.category,
+    required this.vaultId,
+  });
 
   final String category;
+  final String vaultId;
 
   static const List<String> _owners = ['Primary Owner', 'Secondary Owner'];
 
@@ -51,6 +56,7 @@ class OwnerSelectionScreen extends StatelessWidget {
               builder: (_) => DynamicEntryScreen(
                 category: category,
                 owner: owner,
+                vaultId: vaultId,
               ),
             ),
           );
