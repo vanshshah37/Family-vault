@@ -25,7 +25,9 @@ import '../entries/entry_details_screen.dart';
 /// identifies for that entry's category, plus the reserved internal
 /// metadata keys ([CredentialFields.reservedKeys]).
 class SearchScreen extends StatefulWidget {
-  const SearchScreen({super.key});
+  const SearchScreen({super.key, required this.vaultId});
+
+  final String vaultId;
 
   @override
   State<SearchScreen> createState() => _SearchScreenState();
@@ -73,7 +75,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Future<void> _loadEntries() async {
     setState(() => _status = _LoadStatus.loading);
     try {
-      final entries = await EntryRepository().loadEntries();
+      final entries = await EntryRepository(vaultId: widget.vaultId).loadEntries();
       if (!mounted) return;
       setState(() {
         _allEntries = entries;
