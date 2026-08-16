@@ -9,7 +9,9 @@ import 'category_selection_screen.dart';
 /// Tapping "Continue" pushes [CategorySelectionScreen], the next step in
 /// the wizard.
 class UniversalEntryScreen extends StatelessWidget {
-  const UniversalEntryScreen({super.key});
+  const UniversalEntryScreen({super.key, required this.vaultId});
+
+  final String vaultId;
 
   @override
   Widget build(BuildContext context) {
@@ -53,7 +55,7 @@ class UniversalEntryScreen extends StatelessWidget {
                   Navigator.push(
                     context,
                     MaterialPageRoute(
-                      builder: (_) => const CategorySelectionScreen(),
+                      builder: (_) => CategorySelectionScreen(vaultId: vaultId),
                     ),
                   );
                 },
