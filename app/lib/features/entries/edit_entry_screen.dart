@@ -31,6 +31,7 @@ class EditEntryScreen extends StatelessWidget {
     return DynamicEntryScreen(
       category: entry.category,
       owner: entry.owner,
+      vaultId: entry.vaultId,
       initialValues: initialValues,
       onSubmit: (values) => _handleSave(context, values),
     );
@@ -49,7 +50,7 @@ class EditEntryScreen extends StatelessWidget {
     );
 
     try {
-      await EntryRepository().updateEntry(updated);
+      await EntryRepository(vaultId: entry.vaultId).updateEntry(updated);
       if (!context.mounted) return;
       Navigator.pop(context, updated);
     } catch (_) {
