@@ -46,12 +46,14 @@ class DynamicEntryScreen extends StatefulWidget {
     super.key,
     required this.category,
     required this.owner,
+    required this.vaultId,
     this.initialValues,
     this.onSubmit,
   });
 
   final String category;
   final String owner;
+  final String vaultId;
 
   /// Pre-fills each field's controller by matching [FormFieldDefinition.label].
   /// Ignored (fields start empty) when null — the Create-mode default.
@@ -270,6 +272,7 @@ class _DynamicEntryScreenState extends State<DynamicEntryScreen> {
         builder: (_) => ReviewEntryScreen(
           category: widget.category,
           owner: widget.owner,
+          vaultId: widget.vaultId,
           values: _collectValues(),
         ),
       ),
