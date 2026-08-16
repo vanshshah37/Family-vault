@@ -6,90 +6,78 @@ import '../database/database_service.dart';
 import '../models/entry.dart';
 import '../utils/credential_fields.dart';
 
-/// The only allowed boundary between UI and persistence.
+/// Persistence boundary for local Entries.
 ///
-/// Per Phase 06's Architect Notes: "The UI must not know how SQLite
-/// works... the repository is the only layer allowed to communicate with
-/// the database." No screen should import [DatabaseService] or `sqflite`
-/// directly — only this class.
-///
-/// Phase 06 added save/load; Phase 07 adds update/delete, completing the
-/// CRUD engine. No other methods are added — Search/Filter/Sort remain
-/// out of scope and, per the Architect Notes, will build on
-/// [EntryListScreen] rather than on new repository methods.
-///
-/// Phase 12 adds two small, purely-additive pieces of write-time logic —
-/// still no new public methods, per that same Phase 07 boundary:
-///
-/// 1. **Previous-password tracking**: on [updateEntry], if the category's
-///    password-marked field (see [CredentialFields.passwordField]) has
-///    changed from what was previously saved, the old value is preserved
-///    under a reserved key ([CredentialFields.previousPasswordKey])
-///    inside [Entry.data]'s JSON map — never as a new [Entry] field or
-///    SQLite column, so no schema migration is needed and older rows
-///    (missing that key entirely) simply read back as "no previous
-///    password yet".
-/// 2. **`updatedBy` stamping**: every [saveEntry]/[updateEntry] call
-///    stamps the display name of whoever is currently signed in on this
-///    device (via `FirebaseAuth.instance.currentUser`) under another
-///    reserved key ([CredentialFields.updatedByKey]). Per the approved
-///    Phase 12 decision, this represents only "the current device's
-///    signed-in user" — Entries are still local-only (Phase 11
-///    deliberately excluded Entry cloud sync), so this is not, and must
-///    not be presented as, a cross-device/family-wide audit trail.
-///
-/// Both pieces of logic live here, not in any screen, keeping this class
-/// the single place that decides what actually gets persisted — exactly
-/// the role it has played since Phase 06.
+/// Every repository instance is bound to exactly one Firestore vault ID.
+/// SQLite remains local-only, but each row is now tagged with that vault ID
+/// so switching vaults cannot expose or modify another vault's entries.
 class EntryRepository {
-  EntryRepository({DatabaseService? databaseService})
-      : _databaseService = databaseService ?? DatabaseService.instance;
+  EntryRepository({
+    required this.vaultId,
+    DatabaseService? databaseService,
+  }) : _databaseService = databaseService ?? DatabaseService.instance;
 
+  final String vaultId;
   final DatabaseService _databaseService;
 
-  /// Saves a new [Entry] and returns its auto-generated id. Stamps
-  /// `updatedBy` (Phase 12) before writing — a freshly created entry has
-  /// no previous password to preserve, so only that one field is added.
+  /// Saves a new Entry into this repository's vault.
   Future<int> saveEntry(Entry entry) {
+    _assertEntryBelongsToVault(entry);
     final stamped = _stampUpdatedBy(entry);
     return _databaseService.insertEntry(stamped.toMap());
   }
 
-  /// Loads every previously saved [Entry].
+  /// Loads only entries belonging to this repository's vault.
+  ///
+  /// Rows created before vault-scoped storage were introduced have a null
+  /// vaultId after the SQLite migration. On the first vault load, those
+  /// legacy rows are assigned to that vault exactly once instead of being
+  /// duplicated into every vault.
   Future<List<Entry>> loadEntries() async {
-    final rows = await _databaseService.queryEntries();
+    await _databaseService.assignLegacyEntriesToVault(vaultId);
+    final rows = await _databaseService.queryEntries(vaultId);
     return rows.map(Entry.fromMap).toList();
   }
 
-  /// Updates an existing [Entry] (matched by [Entry.id]). Phase 07.
-  ///
-  /// Phase 12: before writing, this now (a) looks up the previously
-  /// saved version of this same entry to detect a password change, and
-  /// (b) re-stamps `updatedBy`. Both are folded into [entry]'s `data`
-  /// JSON map — [Entry]'s own shape (`id`/`category`/`owner`/
-  /// `createdAt`/`updatedAt`/`data`) is completely unchanged.
+  /// Updates an existing entry, but only if it belongs to this vault.
   Future<void> updateEntry(Entry entry) async {
+    _assertEntryBelongsToVault(entry);
+
     final previous = await _findById(entry.id);
     final withMetadata = _applyPasswordHistoryAndStamp(entry, previous);
-    await _databaseService.updateEntry(entry.id!, withMetadata.toMap());
+    final updatedRows = await _databaseService.updateEntry(
+      entry.id!,
+      vaultId,
+      withMetadata.toMap(),
+    );
+
+    if (updatedRows != 1) {
+      throw StateError('Entry does not belong to the selected vault.');
+    }
   }
 
-  /// Permanently deletes the entry with the given [id]. Phase 07.
+  /// Permanently deletes an entry, but only if it belongs to this vault.
   Future<void> deleteEntry(int id) async {
-    await _databaseService.deleteEntry(id);
+    final deletedRows = await _databaseService.deleteEntry(id, vaultId);
+    if (deletedRows != 1) {
+      throw StateError('Entry does not belong to the selected vault.');
+    }
   }
-
-  // ---------------------------------------------------------------------
-  // Phase 12 internals — private, no new public surface on this class.
-  // ---------------------------------------------------------------------
 
   Future<Entry?> _findById(int? id) async {
     if (id == null) return null;
+
     final all = await loadEntries();
     for (final entry in all) {
       if (entry.id == id) return entry;
     }
     return null;
+  }
+
+  void _assertEntryBelongsToVault(Entry entry) {
+    if (entry.vaultId != vaultId) {
+      throw StateError('Entry belongs to a different vault.');
+    }
   }
 
   Entry _stampUpdatedBy(Entry entry) {
@@ -98,13 +86,18 @@ class EntryRepository {
     return entry.copyWith(data: jsonEncode(values));
   }
 
-  Entry _applyPasswordHistoryAndStamp(Entry newEntry, Entry? previousEntry) {
+  Entry _applyPasswordHistoryAndStamp(
+    Entry newEntry,
+    Entry? previousEntry,
+  ) {
     final newValues = _safeDecodeData(newEntry.data);
     final previousValues = previousEntry != null
         ? _safeDecodeData(previousEntry.data)
         : const <String, String>{};
 
-    final passwordLabel = CredentialFields.passwordField(newEntry.category)?.label;
+    final passwordLabel =
+        CredentialFields.passwordField(newEntry.category)?.label;
+
     if (passwordLabel != null) {
       final oldPassword = previousValues[passwordLabel];
       final newPassword = newValues[passwordLabel];
@@ -112,14 +105,9 @@ class EntryRepository {
       if (oldPassword != null &&
           oldPassword.isNotEmpty &&
           oldPassword != newPassword) {
-        // The password actually changed — the value it's changing FROM
-        // becomes the new "previous password".
         newValues[CredentialFields.previousPasswordKey] = oldPassword;
-      } else if (previousValues.containsKey(CredentialFields.previousPasswordKey)) {
-        // Password unchanged this edit — carry forward whatever was
-        // already recorded as the previous password, rather than
-        // silently dropping it because this particular save didn't
-        // touch the password field.
+      } else if (previousValues
+          .containsKey(CredentialFields.previousPasswordKey)) {
         newValues[CredentialFields.previousPasswordKey] =
             previousValues[CredentialFields.previousPasswordKey]!;
       }
@@ -133,8 +121,6 @@ class EntryRepository {
     return FirebaseAuth.instance.currentUser?.displayName ?? 'Unknown';
   }
 
-  /// Defensive JSON decode mirroring the one already used by
-  /// [SearchScreen] — malformed [Entry.data] must never crash a save.
   Map<String, String> _safeDecodeData(String data) {
     try {
       final decoded = jsonDecode(data);
