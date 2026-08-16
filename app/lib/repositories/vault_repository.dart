@@ -12,8 +12,7 @@ import '../utils/vault_id_generator.dart';
 class _VaultIdCollisionException implements Exception {}
 
 /// Thrown when [VaultRepository.createVault] could not find a free
-/// Vault ID within the retry budget. Effectively never expected to occur
-/// in practice given the ~40 bits of entropy per candidate.
+/// Vault ID within the retry budget.
 class VaultIdExhaustedException implements Exception {
   const VaultIdExhaustedException(this.attempts);
   final int attempts;
@@ -24,24 +23,14 @@ class VaultIdExhaustedException implements Exception {
 }
 
 /// Bundles a [FamilyVault] with the current user's own [VaultMember]
-/// document for that vault. This is a query-result shape only — it is
-/// not a stored schema entity, so it lives here rather than in
-/// `lib/models/`.
+/// document for that vault. This is a query-result shape only.
 class VaultMembership {
   const VaultMembership({required this.vault, required this.member});
   final FamilyVault vault;
   final VaultMember member;
 }
 
-/// The only allowed boundary between UI and the Phase 11 cloud data
-/// plane (`users` / `vaults` / `vaults/{id}/members` /
-/// `vaults/{id}/joinRequests`).
-///
-/// Mirrors [EntryRepository]'s existing role exactly: no screen imports
-/// `cloud_firestore` directly — only this class does. This repository
-/// has nothing to do with the local SQLite `entries` table; that
-/// boundary ([EntryRepository] / [DatabaseService]) is untouched by
-/// Phase 11.
+/// Cloud data boundary for users / vaults / members / join requests.
 class VaultRepository {
   VaultRepository({FirebaseFirestore? firestore})
       : _firestore = firestore ?? FirebaseFirestore.instance;
@@ -49,6 +38,7 @@ class VaultRepository {
   final FirebaseFirestore _firestore;
 
   static const int _maxVaultIdAttempts = 5;
+  static const int _maxBatchWrites = 450;
 
   CollectionReference<Map<String, dynamic>> get _users =>
       _firestore.collection('users');
@@ -60,42 +50,17 @@ class VaultRepository {
   // User profile
   // ---------------------------------------------------------------------
 
-  /// Writes (or overwrites) the signed-in user's profile document. Safe
-  /// to call on every sign-in — `set` with merge keeps `createdAt` from
-  /// being clobbered on repeat sign-ins.
   Future<void> saveUserProfile(UserProfile profile) async {
-    await _users.doc(profile.uid).set(profile.toMap(), SetOptions(merge: true));
+    await _users.doc(profile.uid).set(
+      profile.toMap(),
+      SetOptions(merge: true),
+    );
   }
 
   // ---------------------------------------------------------------------
-  // Membership discovery (Phase 11 design item 27)
+  // Membership discovery
   // ---------------------------------------------------------------------
 
-  /// Finds every vault the given [uid] belongs to via a
-  /// `collectionGroup('members')` query filtered by the `uid` field
-  /// stored on each membership document — not by document ID, since the
-  /// membership document ID is the member's own `uid` only within a
-  /// single vault's subcollection, and collection-group queries span
-  /// every vault's `members` subcollection at once.
-  ///
-  /// Requires the collection-group index on `members.uid` and a
-  /// `rules_version = '2'` Security Rule matching
-  /// `{path=**}/members/{memberId}` (see firestore.rules).
-  ///
-  /// Root-cause fix: explicitly requires `Source.server` rather than
-  /// leaving this at Firestore's default (`Source.DEFAULT`, which tries
-  /// the server but silently falls back to the local cache if it decides
-  /// the server "can't be reached yet" — a real, documented behavior,
-  /// not a hypothetical one). On a cold app start, this query can run
-  /// before the Firestore connection has finished establishing, and
-  /// since a collection-group query spanning every vault's `members`
-  /// subcollection has never been cached on this device before, that
-  /// fallback returns a genuinely empty, non-error result — which
-  /// [VaultGateScreen] would have no way to distinguish from "this user
-  /// really has zero memberships." Forcing `Source.server` here removes
-  /// that ambiguity entirely: this call now either returns the real
-  /// server answer or throws (which the caller already handles as a
-  /// proper error state), and never silently substitutes an empty cache.
   Future<List<VaultMembership>> loadMemberships(String uid) async {
     final memberDocs = await _firestore
         .collectionGroup('members')
@@ -106,9 +71,12 @@ class VaultRepository {
     for (final memberDoc in memberDocs.docs) {
       final vaultRef = memberDoc.reference.parent.parent;
       if (vaultRef == null) continue;
-      final vaultSnap =
-          await vaultRef.get(const GetOptions(source: Source.server));
+
+      final vaultSnap = await vaultRef.get(
+        const GetOptions(source: Source.server),
+      );
       if (!vaultSnap.exists) continue;
+
       memberships.add(
         VaultMembership(
           vault: FamilyVault.fromMap(vaultSnap.data()!),
@@ -116,32 +84,14 @@ class VaultRepository {
         ),
       );
     }
+
     return memberships;
   }
 
   // ---------------------------------------------------------------------
-  // Vault creation (Phase 11 design items 20, 21, 30, 31 — revised item 2)
+  // Vault creation
   // ---------------------------------------------------------------------
 
-  /// Creates a new [FamilyVault] and its owner [VaultMember] document
-  /// atomically, generating a collision-safe Vault ID.
-  ///
-  /// Collision-safety (final-design requirement 2): the candidate ID's
-  /// existence check and both writes (vault document + owner membership
-  /// document) happen inside a single `runTransaction`. Firestore
-  /// transactions are atomic and use optimistic concurrency: if two
-  /// clients race to create a vault with the same candidate ID, only one
-  /// transaction can ever commit — the other either sees
-  /// `snapshot.exists == true` at read time and aborts before writing
-  /// anything, or (in the rarer case where both reads happen before
-  /// either write) has its commit rejected by Firestore because the
-  /// document changed since the transaction's read, and is retried by
-  /// the SDK. Either way, two users can never both succeed in writing
-  /// the same Vault ID — there is no window where an existence check and
-  /// its corresponding write are two separate, non-atomic operations.
-  ///
-  /// If a candidate collides, a fresh candidate is generated and the
-  /// whole transaction is retried, up to [_maxVaultIdAttempts] times.
   Future<FamilyVault> createVault({
     required String name,
     required String ownerUid,
@@ -152,38 +102,38 @@ class VaultRepository {
       final vaultRef = _vaults.doc(candidateId);
 
       try {
-        return await _firestore.runTransaction<FamilyVault>((transaction) async {
-          final existing = await transaction.get(vaultRef);
-          if (existing.exists) {
-            // Collision — abort this transaction without writing
-            // anything, so the retry loop below can try a fresh ID.
-            throw _VaultIdCollisionException();
-          }
+        return await _firestore.runTransaction<FamilyVault>(
+          (transaction) async {
+            final existing = await transaction.get(vaultRef);
+            if (existing.exists) {
+              throw _VaultIdCollisionException();
+            }
 
-          final now = DateTime.now().toIso8601String();
-          final vault = FamilyVault(
-            vaultId: candidateId,
-            name: name,
-            ownerUid: ownerUid,
-            createdAt: now,
-          );
-          final ownerMember = VaultMember(
-            uid: ownerUid,
-            displayName: ownerDisplayName,
-            role: VaultRole.owner,
-            joinedAt: now,
-          );
+            final now = DateTime.now().toIso8601String();
+            final vault = FamilyVault(
+              vaultId: candidateId,
+              name: name,
+              ownerUid: ownerUid,
+              createdAt: now,
+            );
+            final ownerMember = VaultMember(
+              uid: ownerUid,
+              displayName: ownerDisplayName,
+              role: VaultRole.owner,
+              joinedAt: now,
+            );
 
-          transaction.set(vaultRef, vault.toMap());
-          transaction.set(
-            vaultRef.collection('members').doc(ownerUid),
-            ownerMember.toMap(),
-          );
+            transaction.set(vaultRef, vault.toMap());
+            transaction.set(
+              vaultRef.collection('members').doc(ownerUid),
+              ownerMember.toMap(),
+            );
 
-          return vault;
-        });
+            return vault;
+          },
+        );
       } on _VaultIdCollisionException {
-        continue; // Try again with a freshly generated candidate ID.
+        continue;
       }
     }
 
@@ -191,13 +141,9 @@ class VaultRepository {
   }
 
   // ---------------------------------------------------------------------
-  // Vault lookup + join requests (Phase 11 design items 32-38)
+  // Vault lookup + join requests
   // ---------------------------------------------------------------------
 
-  /// Confirms a vault exists and returns it. Any authenticated user may
-  /// read the top-level vault document (Security Rules), which carries
-  /// only non-sensitive fields (name/owner/createdAt) — never member or
-  /// request data — so this alone cannot leak private vault details.
   Future<FamilyVault?> findVaultById(String vaultId) async {
     final snap = await _vaults.doc(vaultId).get();
     if (!snap.exists) return null;
@@ -208,7 +154,11 @@ class VaultRepository {
     required String vaultId,
     required String uid,
   }) async {
-    final snap = await _vaults.doc(vaultId).collection('members').doc(uid).get();
+    final snap = await _vaults
+        .doc(vaultId)
+        .collection('members')
+        .doc(uid)
+        .get();
     if (!snap.exists) return null;
     return VaultMember.fromMap(snap.data()!);
   }
@@ -217,17 +167,15 @@ class VaultRepository {
     required String vaultId,
     required String uid,
   }) async {
-    final snap =
-        await _vaults.doc(vaultId).collection('joinRequests').doc(uid).get();
+    final snap = await _vaults
+        .doc(vaultId)
+        .collection('joinRequests')
+        .doc(uid)
+        .get();
     if (!snap.exists) return null;
     return VaultJoinRequest.fromMap(snap.data()!);
   }
 
-  /// Submits (or re-submits after rejection) a join request. Callers are
-  /// expected to have already checked [findMembership] and
-  /// [findOwnJoinRequest] so the UI can short-circuit with the right
-  /// message (item 36/37); Security Rules enforce the same constraints
-  /// server-side regardless.
   Future<void> submitJoinRequest({
     required String vaultId,
     required String uid,
@@ -240,6 +188,7 @@ class VaultRepository {
       requestedAt: DateTime.now().toIso8601String(),
       resolvedAt: null,
     );
+
     await _vaults
         .doc(vaultId)
         .collection('joinRequests')
@@ -248,7 +197,7 @@ class VaultRepository {
   }
 
   // ---------------------------------------------------------------------
-  // Owner: pending requests + accept/reject (items 39-43)
+  // Owner: pending requests + accept/reject
   // ---------------------------------------------------------------------
 
   Future<List<VaultJoinRequest>> loadPendingJoinRequests(String vaultId) async {
@@ -257,12 +206,11 @@ class VaultRepository {
         .collection('joinRequests')
         .where('status', isEqualTo: JoinRequestStatus.pending)
         .get();
-    return snap.docs.map((d) => VaultJoinRequest.fromMap(d.data())).toList();
+    return snap.docs
+        .map((d) => VaultJoinRequest.fromMap(d.data()))
+        .toList();
   }
 
-  /// Atomically creates the new member document and marks the request
-  /// accepted (Phase 11 design item 41) — a transaction so the two
-  /// writes can never partially apply.
   Future<void> acceptJoinRequest({
     required String vaultId,
     required String requestUid,
@@ -280,6 +228,7 @@ class VaultRepository {
         role: VaultRole.member,
         joinedAt: now,
       );
+
       transaction.set(memberRef, newMember.toMap());
       transaction.update(requestRef, {
         'status': JoinRequestStatus.accepted,
@@ -303,7 +252,7 @@ class VaultRepository {
   }
 
   // ---------------------------------------------------------------------
-  // Members (items 44-47)
+  // Members
   // ---------------------------------------------------------------------
 
   Future<List<VaultMember>> loadMembers(String vaultId) async {
@@ -311,14 +260,89 @@ class VaultRepository {
     return snap.docs.map((d) => VaultMember.fromMap(d.data())).toList();
   }
 
-  /// Owner-only. A single-document delete is already atomic — no
-  /// transaction is needed. This alone revokes future cloud access,
-  /// since every Security Rule gates on this membership document's
-  /// existence.
   Future<void> removeMember({
     required String vaultId,
     required String memberUid,
   }) async {
-    await _vaults.doc(vaultId).collection('members').doc(memberUid).delete();
+    await _vaults
+        .doc(vaultId)
+        .collection('members')
+        .doc(memberUid)
+        .delete();
   }
+
+  // ---------------------------------------------------------------------
+  // Leave / delete vault
+  // ---------------------------------------------------------------------
+
+  /// Removes the signed-in user's membership from a vault.
+  /// Owners cannot use this operation; ownership must remain with the vault
+  /// or the vault must be deleted by the owner.
+  Future<void> leaveVault({
+    required String vaultId,
+    required String uid,
+  }) async {
+    final membershipRef = _vaults.doc(vaultId).collection('members').doc(uid);
+    final membership = await membershipRef.get();
+
+    if (!membership.exists) {
+      throw StateError('You are not a member of this vault.');
+    }
+
+    final data = membership.data();
+    if (data?['role'] == 'owner') {
+      throw StateError(
+        'The vault owner cannot leave the vault. Delete the vault instead.',
+      );
+    }
+
+    await membershipRef.delete();
+  }
+
+  /// Permanently deletes a vault and all of its member/request documents.
+  /// Firestore does not cascade-delete subcollections, so the child
+  /// documents are removed explicitly before the top-level vault document.
+  Future<void> deleteVault({
+    required String vaultId,
+    required String ownerUid,
+  }) async {
+    final vaultRef = _vaults.doc(vaultId);
+    final ownerMemberRef = vaultRef.collection('members').doc(ownerUid);
+
+    final ownerMember = await ownerMemberRef.get();
+    if (!ownerMember.exists || ownerMember.data()?['role'] != 'owner') {
+      throw StateError('Only the vault owner can delete this vault.');
+    }
+
+    final membersSnap = await vaultRef.collection('members').get();
+    final requestsSnap = await vaultRef.collection('joinRequests').get();
+
+    // Keep the owner's membership until the top-level vault is deleted.
+    // That membership is what authorizes the owner-only child cleanup.
+    final refsToDelete = <DocumentReference<Map<String, dynamic>>>[
+      ...membersSnap.docs
+          .where((doc) => doc.id != ownerUid)
+          .map((doc) => doc.reference),
+      ...requestsSnap.docs.map((doc) => doc.reference),
+    ];
+
+    for (var start = 0; start < refsToDelete.length; start += _maxBatchWrites) {
+      final end = (start + _maxBatchWrites).clamp(0, refsToDelete.length).toInt();
+      final batch = _firestore.batch();
+      for (final ref in refsToDelete.sublist(start, end)) {
+        batch.delete(ref);
+      }
+      await batch.commit();
+    }
+
+    // The vault document is authorized using its ownerUid, so it can be
+    // deleted while the owner's membership still exists.
+    await vaultRef.delete();
+
+    // Firestore leaves subcollection documents behind after deleting the
+    // parent. Remove the owner's membership as the final orphan cleanup.
+    await ownerMemberRef.delete();
+  }
+
+
 }
