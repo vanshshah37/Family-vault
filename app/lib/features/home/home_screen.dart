@@ -56,7 +56,7 @@ class _HomeScreenState extends State<HomeScreen> {
   /// from the creation or CRUD flow is allowed to run.
   Future<void> _loadDashboardData() async {
   try {
-    final entries = await EntryRepository().loadEntries();
+    final entries = await EntryRepository(vaultId: widget.vaultId).loadEntries();
 
     int accountsCount = 0;
     int documentsCount = 0;
@@ -142,7 +142,7 @@ class _HomeScreenState extends State<HomeScreen> {
           IconButton(
             icon: const Icon(Icons.search_rounded),
             tooltip: 'Search',
-            onPressed: () => AppRouter.openSearch(context),
+            onPressed: () => AppRouter.openSearch(context, widget.vaultId),
           ),
           // Phase 11: the one approved exception to DESIGN_SYSTEM.md's
           // "no hamburger, no profile, no settings" App Bar rule —
@@ -304,13 +304,13 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Future<void> _openEntryList(BuildContext context, String category) async {
-    await AppRouter.openEntryList(context, category);
+    await AppRouter.openEntryList(context, category, widget.vaultId);
     if (!mounted) return;
     _loadDashboardData();
   }
 
   Future<void> _openUniversalEntry(BuildContext context) async {
-    await AppRouter.openUniversalEntry(context);
+    await AppRouter.openUniversalEntry(context, widget.vaultId);
     if (!mounted) return;
     _loadDashboardData();
   }
