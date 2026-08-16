@@ -41,6 +41,7 @@ class DatabaseService {
         await db.execute('''
           CREATE TABLE ${DatabaseConstants.entriesTable} (
             ${DatabaseConstants.columnId} INTEGER PRIMARY KEY AUTOINCREMENT,
+            ${DatabaseConstants.columnVaultId} TEXT,
             ${DatabaseConstants.columnCategory} TEXT NOT NULL,
             ${DatabaseConstants.columnOwner} TEXT NOT NULL,
             ${DatabaseConstants.columnCreatedAt} TEXT NOT NULL,
@@ -49,6 +50,27 @@ class DatabaseService {
           )
         ''');
       },
+      onUpgrade: (db, oldVersion, newVersion) async {
+        if (oldVersion < 2) {
+          await db.execute(
+            'ALTER TABLE ${DatabaseConstants.entriesTable} '
+            'ADD COLUMN ${DatabaseConstants.columnVaultId} TEXT',
+          );
+        }
+      },
+    );
+  }
+
+  /// Assigns legacy entries created before vault-scoped storage to the
+  /// first vault opened after this migration. Existing rows have no
+  /// historical vault ID, so this is the only deterministic, non-duplicating
+  /// migration policy available.
+  Future<void> assignLegacyEntriesToVault(String vaultId) async {
+    final db = await _db;
+    await db.update(
+      DatabaseConstants.entriesTable,
+      {DatabaseConstants.columnVaultId: vaultId},
+      where: '${DatabaseConstants.columnVaultId} IS NULL',
     );
   }
 
@@ -59,31 +81,43 @@ class DatabaseService {
     return db.insert(DatabaseConstants.entriesTable, values);
   }
 
-  /// Returns every stored row as raw maps (for `Entry.fromMap()`).
-  Future<List<Map<String, Object?>>> queryEntries() async {
+  /// Returns only rows belonging to [vaultId].
+  Future<List<Map<String, Object?>>> queryEntries(String vaultId) async {
     final db = await _db;
-    return db.query(DatabaseConstants.entriesTable);
+    return db.query(
+      DatabaseConstants.entriesTable,
+      where: '${DatabaseConstants.columnVaultId} = ?',
+      whereArgs: [vaultId],
+    );
   }
 
-  /// Updates the row with the given [id] using [values] (from
-  /// `Entry.toMap()`). No schema change — same table, same columns.
-  Future<int> updateEntry(int id, Map<String, Object?> values) async {
+  /// Updates the row with the given [id] only when it belongs to [vaultId].
+  Future<int> updateEntry(
+    int id,
+    String vaultId,
+    Map<String, Object?> values,
+  ) async {
     final db = await _db;
     return db.update(
       DatabaseConstants.entriesTable,
       values,
-      where: '${DatabaseConstants.columnId} = ?',
-      whereArgs: [id],
+      where:
+          '${DatabaseConstants.columnId} = ? AND '
+          '${DatabaseConstants.columnVaultId} = ?',
+      whereArgs: [id, vaultId],
     );
   }
 
-  /// Permanently deletes the row with the given [id].
-  Future<int> deleteEntry(int id) async {
+  /// Permanently deletes the row with the given [id] only when it belongs
+  /// to [vaultId].
+  Future<int> deleteEntry(int id, String vaultId) async {
     final db = await _db;
     return db.delete(
       DatabaseConstants.entriesTable,
-      where: '${DatabaseConstants.columnId} = ?',
-      whereArgs: [id],
+      where:
+          '${DatabaseConstants.columnId} = ? AND '
+          '${DatabaseConstants.columnVaultId} = ?',
+      whereArgs: [id, vaultId],
     );
   }
 }
