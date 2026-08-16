@@ -40,6 +40,7 @@ class _VaultSettingsScreenState extends State<VaultSettingsScreen> {
   bool _isOwner = false;
   List<VaultMember> _members = const [];
   List<VaultJoinRequest> _pendingRequests = const [];
+  bool _isVaultActionInProgress = false;
 
   @override
   void initState() {
@@ -156,6 +157,150 @@ class _VaultSettingsScreenState extends State<VaultSettingsScreen> {
     );
   }
 
+  Future<void> _handleLeaveVault() async {
+    if (_isOwner || _isVaultActionInProgress) return;
+
+    final shouldLeave = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: const Text('Leave Vault?'),
+        content: const Text(
+          'You will lose access to this vault. The vault and its other members '
+          'will not be affected. Your local credentials will not be deleted.',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(dialogContext).pop(true),
+            child: const Text('Leave Vault'),
+          ),
+        ],
+      ),
+    );
+
+    if (shouldLeave != true || !mounted) return;
+
+    setState(() => _isVaultActionInProgress = true);
+
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid == null) {
+        throw StateError('You are not signed in.');
+      }
+
+      await _vaultRepository.leaveVault(
+        vaultId: widget.vaultId,
+        uid: uid,
+      );
+
+      if (!mounted) return;
+      _returnToVaultGate();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _isVaultActionInProgress = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Couldn\'t leave this vault: $error')),
+      );
+    }
+  }
+
+  Future<void> _handleDeleteVault() async {
+    if (!_isOwner || _isVaultActionInProgress) return;
+
+    final controller = TextEditingController();
+
+    final shouldDelete = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) {
+        return StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: const Text('Delete Entire Vault?'),
+            content: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'This permanently deletes the vault, its members, and '
+                  'pending join requests. This action cannot be undone.',
+                ),
+                const SizedBox(height: 16),
+                const Text('Type DELETE to confirm.'),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: controller,
+                  autofocus: true,
+                  textCapitalization: TextCapitalization.characters,
+                  onChanged: (_) => setDialogState(() {}),
+                  decoration: const InputDecoration(
+                    border: OutlineInputBorder(),
+                    hintText: 'DELETE',
+                  ),
+                ),
+              ],
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(dialogContext).pop(false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: controller.text.trim() == 'DELETE'
+                    ? () => Navigator.of(dialogContext).pop(true)
+                    : null,
+                child: const Text('Delete Vault'),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+
+    controller.dispose();
+
+    if (shouldDelete != true || !mounted) return;
+
+    setState(() => _isVaultActionInProgress = true);
+
+    try {
+      final uid = FirebaseAuth.instance.currentUser?.uid;
+      if (uid == null) {
+        throw StateError('You are not signed in.');
+      }
+
+      await _vaultRepository.deleteVault(
+        vaultId: widget.vaultId,
+        ownerUid: uid,
+      );
+
+      if (!mounted) return;
+      _returnToVaultGate();
+    } catch (error) {
+      if (!mounted) return;
+      setState(() => _isVaultActionInProgress = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Couldn\'t delete this vault: $error')),
+      );
+    }
+  }
+
+  void _returnToVaultGate() {
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(
+        builder: (_) => VaultGateScreen(
+          uid: user.uid,
+          displayName: user.displayName ?? 'Family Member',
+        ),
+      ),
+      (route) => false,
+    );
+  }
+
   Future<void> _signOut() async {
     await _authService.signOut();
     // Phase 13: explicit safety net alongside VaultSecurityOverlay's
@@ -233,6 +378,48 @@ class _VaultSettingsScreenState extends State<VaultSettingsScreen> {
                       onTap: () => AppRouter.openSecuritySettings(context),
                     ),
                   ),
+                  const SizedBox(height: 24),
+                  Card(
+                    child: Column(
+                      children: [
+                        if (!_isOwner)
+                          ListTile(
+                            leading: const Icon(Icons.exit_to_app_rounded),
+                            title: const Text('Leave Vault'),
+                            subtitle: const Text(
+                              'Remove your access to this vault',
+                            ),
+                            trailing: const Icon(Icons.chevron_right_rounded),
+                            enabled: !_isVaultActionInProgress,
+                            onTap: _handleLeaveVault,
+                          ),
+                        if (_isOwner)
+                          ListTile(
+                            leading: Icon(
+                              Icons.delete_forever_rounded,
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                            title: Text(
+                              'Delete Vault',
+                              style: TextStyle(
+                                color: Theme.of(context).colorScheme.error,
+                              ),
+                            ),
+                            subtitle: const Text(
+                              'Permanently delete this entire vault',
+                            ),
+                            trailing: const Icon(Icons.chevron_right_rounded),
+                            enabled: !_isVaultActionInProgress,
+                            onTap: _handleDeleteVault,
+                          ),
+                      ],
+                    ),
+                  ),
+                  if (_isVaultActionInProgress)
+                    const Padding(
+                      padding: EdgeInsets.only(top: 12),
+                      child: Center(child: CircularProgressIndicator()),
+                    ),
                   const SizedBox(height: 32),
                   OutlinedButton.icon(
                     onPressed: _signOut,
