@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -49,8 +51,15 @@ class _VaultSettingsScreenState extends State<VaultSettingsScreen> {
   }
 
   Future<void> _loadAll() async {
+    if (!mounted) return;
     final uid = FirebaseAuth.instance.currentUser?.uid;
-    if (uid == null) return;
+    if (uid == null) {
+      setState(() {
+        _isLoading = false;
+        _errorMessage = 'Sign in to load vault members and requests.';
+      });
+      return;
+    }
 
     setState(() {
       _isLoading = true;
@@ -58,14 +67,8 @@ class _VaultSettingsScreenState extends State<VaultSettingsScreen> {
     });
 
     try {
-      final vault = await _vaultRepository.findVaultById(widget.vaultId);
-      final members = await _vaultRepository.loadMembers(widget.vaultId);
-      final ownMembership = members.where((m) => m.uid == uid).firstOrNull;
-      final isOwner = ownMembership?.isOwner ?? false;
-
-      final pendingRequests = isOwner
-          ? await _vaultRepository.loadPendingJoinRequests(widget.vaultId)
-          : const <VaultJoinRequest>[];
+      final (vault, members, isOwner, pendingRequests) =
+          await _loadCloudSettings(uid).timeout(const Duration(seconds: 6));
 
       if (!mounted) return;
       setState(() {
@@ -75,13 +78,33 @@ class _VaultSettingsScreenState extends State<VaultSettingsScreen> {
         _pendingRequests = pendingRequests;
         _isLoading = false;
       });
-    } catch (_) {
+    } catch (error) {
       if (!mounted) return;
       setState(() {
         _isLoading = false;
-        _errorMessage = "Couldn't load vault settings. Please try again.";
+        final connectionIssue = error is TimeoutException ||
+            (error is FirebaseException &&
+                const ['unavailable', 'deadline-exceeded']
+                    .contains(error.code));
+        _errorMessage = connectionIssue
+            ? 'Connect to the internet to load members and requests.'
+            : "Couldn't load members and requests.";
       });
     }
+  }
+
+  Future<(FamilyVault?, List<VaultMember>, bool, List<VaultJoinRequest>)>
+      _loadCloudSettings(String uid) async {
+    final (vault, members) = await (
+      _vaultRepository.findVaultById(widget.vaultId),
+      _vaultRepository.loadMembers(widget.vaultId),
+    ).wait;
+    final ownMembership = members.where((m) => m.uid == uid).firstOrNull;
+    final isOwner = ownMembership?.isOwner ?? false;
+    final requests = isOwner
+        ? await _vaultRepository.loadPendingJoinRequests(widget.vaultId)
+        : const <VaultJoinRequest>[];
+    return (vault, members, isOwner, requests);
   }
 
   void _copyVaultId() {
@@ -337,97 +360,99 @@ class _VaultSettingsScreenState extends State<VaultSettingsScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Vault Settings')),
       body: SafeArea(
-        child: _isLoading
-            ? const Center(child: CircularProgressIndicator())
-            : ListView(
-                padding: const EdgeInsets.all(16),
-                children: [
-                  if (_errorMessage != null)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 16),
-                      child: Text(
-                        _errorMessage!,
-                        style: TextStyle(
+        child: ListView(
+          padding: const EdgeInsets.all(16),
+          children: [
+            _buildVaultInfoCard(),
+            const SizedBox(height: 24),
+            if (_isLoading)
+              const LinearProgressIndicator()
+            else if (_errorMessage != null)
+              ListTile(
+                title: Text(_errorMessage!),
+                trailing: TextButton(
+                  onPressed: _loadAll,
+                  child: const Text('Retry'),
+                ),
+              )
+            else ...[
+              _buildMembersSection(),
+              if (_isOwner) ...[
+                const SizedBox(height: 24),
+                _buildPendingRequestsSection(),
+              ],
+            ],
+            const SizedBox(height: 24),
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.swap_horiz_rounded),
+                title: const Text('Switch Vault'),
+                subtitle:
+                    const Text('Create, join, or select a different vault'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: _handleSwitchVault,
+              ),
+            ),
+            const SizedBox(height: 24),
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.security_rounded),
+                title: const Text('Security'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => AppRouter.openSecuritySettings(context),
+              ),
+            ),
+            const SizedBox(height: 24),
+            if (!_isLoading && _errorMessage == null)
+              Card(
+                child: Column(
+                  children: [
+                    if (!_isOwner)
+                      ListTile(
+                        leading: const Icon(Icons.exit_to_app_rounded),
+                        title: const Text('Leave Vault'),
+                        subtitle: const Text(
+                          'Remove your access to this vault',
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        enabled: !_isVaultActionInProgress,
+                        onTap: _handleLeaveVault,
+                      ),
+                    if (_isOwner)
+                      ListTile(
+                        leading: Icon(
+                          Icons.delete_forever_rounded,
                           color: Theme.of(context).colorScheme.error,
                         ),
+                        title: Text(
+                          'Delete Vault',
+                          style: TextStyle(
+                            color: Theme.of(context).colorScheme.error,
+                          ),
+                        ),
+                        subtitle: const Text(
+                          'Permanently delete this entire vault',
+                        ),
+                        trailing: const Icon(Icons.chevron_right_rounded),
+                        enabled: !_isVaultActionInProgress,
+                        onTap: _handleDeleteVault,
                       ),
-                    ),
-                  _buildVaultInfoCard(),
-                  const SizedBox(height: 24),
-                  _buildMembersSection(),
-                  if (_isOwner) ...[
-                    const SizedBox(height: 24),
-                    _buildPendingRequestsSection(),
                   ],
-                  const SizedBox(height: 24),
-                  Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.swap_horiz_rounded),
-                      title: const Text('Switch Vault'),
-                      subtitle: const Text('Create, join, or select a different vault'),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: _handleSwitchVault,
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  Card(
-                    child: ListTile(
-                      leading: const Icon(Icons.security_rounded),
-                      title: const Text('Security'),
-                      trailing: const Icon(Icons.chevron_right_rounded),
-                      onTap: () => AppRouter.openSecuritySettings(context),
-                    ),
-                  ),
-                  const SizedBox(height: 24),
-                  Card(
-                    child: Column(
-                      children: [
-                        if (!_isOwner)
-                          ListTile(
-                            leading: const Icon(Icons.exit_to_app_rounded),
-                            title: const Text('Leave Vault'),
-                            subtitle: const Text(
-                              'Remove your access to this vault',
-                            ),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            enabled: !_isVaultActionInProgress,
-                            onTap: _handleLeaveVault,
-                          ),
-                        if (_isOwner)
-                          ListTile(
-                            leading: Icon(
-                              Icons.delete_forever_rounded,
-                              color: Theme.of(context).colorScheme.error,
-                            ),
-                            title: Text(
-                              'Delete Vault',
-                              style: TextStyle(
-                                color: Theme.of(context).colorScheme.error,
-                              ),
-                            ),
-                            subtitle: const Text(
-                              'Permanently delete this entire vault',
-                            ),
-                            trailing: const Icon(Icons.chevron_right_rounded),
-                            enabled: !_isVaultActionInProgress,
-                            onTap: _handleDeleteVault,
-                          ),
-                      ],
-                    ),
-                  ),
-                  if (_isVaultActionInProgress)
-                    const Padding(
-                      padding: EdgeInsets.only(top: 12),
-                      child: Center(child: CircularProgressIndicator()),
-                    ),
-                  const SizedBox(height: 32),
-                  OutlinedButton.icon(
-                    onPressed: _signOut,
-                    icon: const Icon(Icons.logout_rounded),
-                    label: const Text('Sign Out'),
-                  ),
-                ],
+                ),
               ),
+            if (_isVaultActionInProgress)
+              const Padding(
+                padding: EdgeInsets.only(top: 12),
+                child: Center(child: CircularProgressIndicator()),
+              ),
+            const SizedBox(height: 32),
+            OutlinedButton.icon(
+              onPressed: _signOut,
+              icon: const Icon(Icons.logout_rounded),
+              label: const Text('Sign Out'),
+            ),
+          ],
+        ),
       ),
     );
   }
