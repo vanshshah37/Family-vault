@@ -1,15 +1,15 @@
+import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/constants/categories.dart';
 import '../../widgets/category_card.dart';
 import 'owner_selection_screen.dart';
+import 'dynamic_entry_screen.dart';
 
 /// Category Selection — second step of the Universal Entry wizard.
 ///
 /// Reuses the existing [CategoryCard] widget and the shared [kCategories]
-/// list (same source used by the Dashboard). Tapping a category pushes
-/// [OwnerSelectionScreen], passing the chosen category via a constructor
-/// parameter — no providers, models, or global state.
+/// list used by the Dashboard. Only Joint entries need owner selection.
 class CategorySelectionScreen extends StatelessWidget {
   const CategorySelectionScreen({super.key, required this.vaultId});
 
@@ -38,10 +38,18 @@ class CategorySelectionScreen extends StatelessWidget {
                 Navigator.push(
                   context,
                   MaterialPageRoute(
-                    builder: (_) => OwnerSelectionScreen(
-                      category: category.label,
-                      vaultId: vaultId,
-                    ),
+                    builder: (_) => category.label == 'Joint'
+                        ? OwnerSelectionScreen(
+                            category: category.label,
+                            vaultId: vaultId,
+                          )
+                        : DynamicEntryScreen(
+                            category: category.label,
+                            owner: FirebaseAuth
+                                    .instance.currentUser?.displayName ??
+                                'Me',
+                            vaultId: vaultId,
+                          ),
                   ),
                 );
               },

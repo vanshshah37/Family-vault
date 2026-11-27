@@ -1,4 +1,6 @@
+import 'dart:io';
 import 'dart:convert';
+import 'package:firebase_auth/firebase_auth.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
@@ -6,6 +8,7 @@ import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import '../../core/constants/form_definitions.dart';
 import '../../models/entry.dart';
 import '../../repositories/entry_repository.dart';
+import '../../services/local_attachment_store.dart';
 import '../../utils/credential_fields.dart';
 import 'edit_entry_screen.dart';
 
@@ -41,6 +44,86 @@ class EntryDetailsScreen extends StatefulWidget {
 class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
   late Entry _entry = widget.entry;
   bool _isDeleting = false;
+  bool _attachmentBusy = false;
+  final _attachmentStore = const LocalAttachmentStore();
+  Future<File?>? _attachment;
+
+  String? get _attachmentUid => FirebaseAuth.instance.currentUser?.uid;
+
+  Future<File?> _loadAttachment() async {
+    final uid = _attachmentUid;
+    final id = _entry.id;
+    if (uid == null || id == null) return null;
+    return _attachmentStore.find(uid, _entry.vaultId, id);
+  }
+
+  Future<void> _attachmentAction(String action) async {
+    final uid = _attachmentUid;
+    final id = _entry.id;
+    if (uid == null || id == null || _attachmentBusy || _isDeleting) return;
+    setState(() => _attachmentBusy = true);
+    try {
+      switch (action) {
+        case 'open':
+          await _attachmentStore.open(uid, _entry.vaultId, id);
+        case 'remove':
+          await _attachmentStore.remove(uid, _entry.vaultId, id);
+        default:
+          await _attachmentStore.pick(uid, _entry.vaultId, id);
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('Could not complete the attachment action.')),
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() {
+          _attachmentBusy = false;
+          _attachment = _loadAttachment();
+        });
+      }
+    }
+  }
+
+  Widget _buildLocalAttachment() {
+    return FutureBuilder<File?>(
+      future: _attachment ??= _loadAttachment(),
+      builder: (context, snapshot) {
+        final ready = !_attachmentBusy &&
+            !_isDeleting &&
+            snapshot.connectionState == ConnectionState.done;
+        final hasFile = snapshot.data != null;
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            const Text('Attachment · Only on this device'),
+            if (snapshot.hasError) const Text('Could not load the attachment.'),
+            Wrap(
+              spacing: 8,
+              children: [
+                if (hasFile)
+                  TextButton(
+                      onPressed: ready ? () => _attachmentAction('open') : null,
+                      child: const Text('Open file')),
+                TextButton(
+                    onPressed: ready ? () => _attachmentAction('pick') : null,
+                    child:
+                        Text(hasFile ? 'Replace file' : 'Attach PDF or image')),
+                if (hasFile)
+                  TextButton(
+                      onPressed:
+                          ready ? () => _attachmentAction('remove') : null,
+                      child: const Text('Remove file')),
+              ],
+            ),
+          ],
+        );
+      },
+    );
+  }
 
   // Phase 12: always starts hidden, and is never persisted anywhere —
   // reopening this screen (a fresh State) always starts hidden again,
@@ -75,6 +158,7 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
             Expanded(
               child: ListView(
                 children: [
+                  if (_entry.category == 'Documents') _buildLocalAttachment(),
                   Text('Owner', style: textTheme.bodySmall),
                   const SizedBox(height: 4),
                   Text(_entry.owner, style: textTheme.bodyLarge),
@@ -143,7 +227,9 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
                 ],
               ),
             ),
-            if (_entry.syncId == null && _entry.id != null)
+            if (_entry.category != 'Documents' &&
+                _entry.syncId == null &&
+                _entry.id != null)
               TextButton(
                 onPressed: _shareLocalEntry,
                 child: const Text('Share this entry with the vault'),
@@ -153,7 +239,8 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
               children: [
                 Expanded(
                   child: OutlinedButton(
-                    onPressed: _isDeleting ? null : _handleEdit,
+                    onPressed:
+                        _isDeleting || _attachmentBusy ? null : _handleEdit,
                     child: const Text('Edit'),
                   ),
                 ),
@@ -163,7 +250,8 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
                     style: ElevatedButton.styleFrom(
                       backgroundColor: Theme.of(context).colorScheme.error,
                     ),
-                    onPressed: _isDeleting ? null : _handleDelete,
+                    onPressed:
+                        _isDeleting || _attachmentBusy ? null : _handleDelete,
                     child: const Text('Delete'),
                   ),
                 ),
@@ -336,7 +424,9 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
         ),
         title: Text('Delete ${_entry.category}?'),
         content: Text(
-          '${_entry.owner}\n\nThis action cannot be undone.',
+          _entry.category == 'Documents'
+              ? 'This removes the document entry and its local attachment.'
+              : '${_entry.owner}\n\nThis action cannot be undone.',
         ),
         actionsPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         actions: [
@@ -355,15 +445,28 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
       ),
     );
 
-    if (confirmed != true || _entry.id == null) return;
+    if (!mounted || confirmed != true || _entry.id == null) return;
 
     setState(() => _isDeleting = true);
 
+    final uid = _attachmentUid;
     try {
       await EntryRepository(vaultId: _entry.vaultId).deleteEntry(_entry.id!);
+      var attachmentRemoved = true;
+      if (_entry.category == 'Documents' && uid != null) {
+        try {
+          await _attachmentStore.remove(uid, _entry.vaultId, _entry.id!);
+        } on FileSystemException {
+          attachmentRemoved = false;
+        }
+      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('✓ Entry Deleted')),
+        SnackBar(
+          content: Text(attachmentRemoved
+              ? '✓ Entry Deleted'
+              : 'Entry deleted, but its local file could not be removed.'),
+        ),
       );
       Navigator.pop(context);
     } catch (_) {

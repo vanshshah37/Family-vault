@@ -123,6 +123,10 @@ dependencies:
   # authenticate) — nothing here depends on any 3.x-only addition.
   local_auth: ^2.3.0
 
+  # Phase 15: native document selection and opening on Android and Windows.
+  file_selector: ^1.1.0
+  open_file: ^4.0.0
+
 dev_dependencies:
   flutter_test:
     sdk: flutter

@@ -1,9 +1,11 @@
+import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/material.dart';
 
 import '../../core/constants/form_definitions.dart';
 import '../../core/models/entry_value.dart';
 import '../../core/models/form_field_definition.dart';
 import '../../widgets/password_form_field.dart';
+import '../../services/local_attachment_store.dart';
 import 'review_entry_screen.dart';
 
 /// Dynamic Entry — fourth step of the Universal Entry wizard, and also
@@ -70,6 +72,27 @@ class DynamicEntryScreen extends StatefulWidget {
 
 class _DynamicEntryScreenState extends State<DynamicEntryScreen> {
   final _formKey = GlobalKey<FormState>();
+  XFile? _attachment;
+  bool _pickingAttachment = false;
+
+  bool get _needsAttachment =>
+      widget.category == 'Documents' && widget.onSubmit == null;
+
+  Future<void> _pickAttachment() async {
+    setState(() => _pickingAttachment = true);
+    try {
+      final selected = await const LocalAttachmentStore().select();
+      if (mounted && selected != null) setState(() => _attachment = selected);
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not select a PDF or image.')),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _pickingAttachment = false);
+    }
+  }
 
   late final List<FormFieldDefinition> _fields;
   late final List<TextEditingController> _controllers;
@@ -106,10 +129,24 @@ class _DynamicEntryScreenState extends State<DynamicEntryScreen> {
               children: [
                 Expanded(
                   child: ListView.separated(
-                    itemCount: _fields.length,
+                    itemCount: _fields.length + (_needsAttachment ? 1 : 0),
                     separatorBuilder: (_, __) => const SizedBox(height: 16),
                     itemBuilder: (context, index) {
-                      return _buildField(_fields[index], _controllers[index]);
+                      if (_needsAttachment && index == 0) {
+                        return ListTile(
+                          leading: const Icon(Icons.attach_file),
+                          title: Text(
+                              _attachment?.name ?? 'Attach a PDF or image'),
+                          subtitle:
+                              const Text('Required · Only on this device'),
+                          onTap: _pickingAttachment ? null : _pickAttachment,
+                        );
+                      }
+                      final fieldIndex = _needsAttachment ? index - 1 : index;
+                      return _buildField(
+                        _fields[fieldIndex],
+                        _controllers[fieldIndex],
+                      );
                     },
                   ),
                 ),
@@ -120,7 +157,12 @@ class _DynamicEntryScreenState extends State<DynamicEntryScreen> {
                     style: ElevatedButton.styleFrom(
                       padding: const EdgeInsets.symmetric(vertical: 12),
                     ),
-                    onPressed: widget.onSubmit != null ? _handleSave : _goToReview,
+                    onPressed: _pickingAttachment ||
+                            (_needsAttachment && _attachment == null)
+                        ? null
+                        : widget.onSubmit != null
+                            ? _handleSave
+                            : _goToReview,
                     child: Text(widget.onSubmit != null ? 'Save' : 'Review'),
                   ),
                 ),
@@ -207,7 +249,8 @@ class _DynamicEntryScreenState extends State<DynamicEntryScreen> {
 
     switch (definition.validationType) {
       case ValidationType.email:
-        final validEmail = RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(value);
+        final validEmail =
+            RegExp(r'^[^\s@]+@[^\s@]+\.[^\s@]+$').hasMatch(value);
         return validEmail ? null : 'Enter a valid email address';
       case ValidationType.digitsOnly:
         final validDigits = RegExp(r'^[0-9]+$').hasMatch(value);
@@ -244,8 +287,7 @@ class _DynamicEntryScreenState extends State<DynamicEntryScreen> {
       lastDate: DateTime(now.year + 100),
     );
     if (picked != null) {
-      controller.text =
-          '${picked.day.toString().padLeft(2, '0')}/'
+      controller.text = '${picked.day.toString().padLeft(2, '0')}/'
           '${picked.month.toString().padLeft(2, '0')}/'
           '${picked.year}';
     }
@@ -264,6 +306,7 @@ class _DynamicEntryScreenState extends State<DynamicEntryScreen> {
   }
 
   void _goToReview() {
+    if (_needsAttachment && _attachment == null) return;
     if (!_formKey.currentState!.validate()) return;
 
     Navigator.push(
@@ -274,6 +317,7 @@ class _DynamicEntryScreenState extends State<DynamicEntryScreen> {
           owner: widget.owner,
           vaultId: widget.vaultId,
           values: _collectValues(),
+          attachment: _attachment,
         ),
       ),
     );

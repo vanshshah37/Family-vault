@@ -144,6 +144,7 @@ class DatabaseService {
       final rows =
           await txn.query(_entries, where: scope, whereArgs: args, limit: 1);
       final old = rows.firstOrNull;
+      if (old?['category'] == 'Documents') return false;
       if (old != null && (old['revision'] as int) >= revision) return false;
       if (payload == null) {
         return await txn.delete(_entries, where: scope, whereArgs: args) > 0;
@@ -180,7 +181,7 @@ class DatabaseService {
       const scope = 'id = ? AND vaultId = ? AND syncId IS NULL';
       final rows =
           await txn.query(_entries, where: scope, whereArgs: [id, vault]);
-      if (rows.isEmpty) {
+      if (rows.isEmpty || rows.single['category'] == 'Documents') {
         throw StateError('Entry is already shared or unavailable.');
       }
       final syncId = _newId();
@@ -235,8 +236,19 @@ class DatabaseService {
 
   /// Inserts a raw row map (from `Entry.toMap()`) and returns the new
   /// auto-generated id.
-  Future<int> insertEntry(Map<String, Object?> values, {String? uid}) async {
+  Future<int> insertEntry(Map<String, Object?> values,
+      {String? uid, Future<void> Function(int id)? saveAttachment}) async {
     final db = await _db;
+    if (values['category'] == 'Documents') {
+      if (uid == null || saveAttachment == null) {
+        throw StateError('A local attachment is required.');
+      }
+      return db.transaction((txn) async {
+        final id = await txn.insert(_entries, {...values, 'syncUid': uid});
+        await saveAttachment(id);
+        return id;
+      });
+    }
     if (uid == null) return db.insert(_entries, values);
     return db.transaction((txn) async {
       final syncId = _newId();
@@ -288,7 +300,7 @@ class DatabaseService {
       if (expectedRevision != null && expectedRevision != revision) {
         throw StateError('The entry changed. Reopen it before editing.');
       }
-      if (syncId != null) {
+      if (syncId != null && row['category'] != 'Documents') {
         await _queue(txn, uid!, vault, syncId, revision, values);
       }
       if (values == null) {

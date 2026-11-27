@@ -1,10 +1,12 @@
 import 'dart:convert';
+import 'package:file_selector/file_selector.dart' show XFile;
 
 import 'package:firebase_auth/firebase_auth.dart';
 
 import '../database/database_service.dart';
 import '../models/entry.dart';
 import '../services/entry_sync_service.dart';
+import '../services/local_attachment_store.dart';
 import '../utils/credential_fields.dart';
 
 /// Persistence boundary for local Entries.
@@ -30,10 +32,30 @@ class EntryRepository {
   }
 
   /// Saves a new Entry into this repository's vault.
-  Future<int> saveEntry(Entry entry) async {
+  Future<int> saveEntry(Entry entry, {XFile? attachment}) async {
     _assertEntryBelongsToVault(entry);
     final stamped = _stampUpdatedBy(entry);
-    final id = await _databaseService.insertEntry(stamped.toMap(), uid: _uid);
+    final uid = _uid;
+    const store = LocalAttachmentStore();
+    int? attachmentId;
+    final int id;
+    try {
+      id = await _databaseService.insertEntry(
+        stamped.toMap(),
+        uid: uid,
+        saveAttachment: attachment == null || uid == null
+            ? null
+            : (id) async {
+                attachmentId = id;
+                await store.save(attachment, uid, vaultId, id);
+              },
+      );
+    } catch (_) {
+      if (attachmentId case final id?) {
+        await store.remove(uid!, vaultId, id);
+      }
+      rethrow;
+    }
     EntrySyncService.notifyLocalChange(vaultId);
     return id;
   }

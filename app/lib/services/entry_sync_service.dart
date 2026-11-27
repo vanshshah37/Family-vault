@@ -99,9 +99,19 @@ class EntrySyncService with WidgetsBindingObserver {
         final operationId = operation['operationId'] as String;
         final base = operation['baseRevision'] as int;
         final payload = operation['payload'] as String?;
+        final decoded = payload == null ? null : jsonDecode(payload) as Map;
+        if (decoded?['category'] == 'Documents') {
+          await _db.acknowledge(operationId);
+          continue;
+        }
         final accepted = await firestore.runTransaction<bool>((txn) async {
           final current = (await txn.get(ref)).data();
           if (!_active) return false;
+          final existingEntry = current?['entry'];
+          if (existingEntry is Map &&
+              existingEntry['category'] == 'Documents') {
+            return true;
+          }
           if (current?['operationId'] == operationId) return true;
           if ((current?['revision'] ?? 0) != base ||
               current?['deleted'] == true) {
@@ -112,7 +122,7 @@ class EntrySyncService with WidgetsBindingObserver {
             'operationId': operationId,
             'updatedByUid': uid,
             'deleted': payload == null,
-            if (payload != null) 'entry': jsonDecode(payload),
+            if (decoded != null) 'entry': decoded,
           });
           return true;
         });
@@ -126,10 +136,35 @@ class EntrySyncService with WidgetsBindingObserver {
       final snapshot =
           await records.get(const GetOptions(source: Source.server));
       var changed = false;
+      bool? canRemoveLegacyDocuments;
       for (final document in snapshot.docs) {
         if (!_active) return;
         final record = document.data();
         final raw = record['entry'];
+        if (raw is Map && raw['category'] == 'Documents') {
+          canRemoveLegacyDocuments ??=
+              (await vault.get(const GetOptions(source: Source.server)))
+                      .data()?['ownerUid'] ==
+                  uid;
+          if (canRemoveLegacyDocuments && _active) {
+            await firestore.runTransaction((txn) async {
+              final legacy = (await txn.get(document.reference)).data();
+              final entry = legacy?['entry'];
+              if (!_active ||
+                  entry is! Map ||
+                  entry['category'] != 'Documents') {
+                return;
+              }
+              txn.set(document.reference, {
+                'revision': (legacy!['revision'] as int) + 1,
+                'operationId': 'phase15-local-documents',
+                'updatedByUid': uid,
+                'deleted': true,
+              });
+            });
+          }
+          continue;
+        }
         final payload = record['deleted'] == true || raw is! Map
             ? null
             : <String, Object?>{
