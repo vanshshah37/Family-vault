@@ -1,5 +1,9 @@
 # Family Vault - Synchronization Architecture
 
+> Historical Google Drive design. For shared entry synchronization, see
+> [Phase 14](../prompts/PHASE_14.md). Phase 14 uses per-vault Firestore
+> entry records with SQLite as the local store.
+
 Version: 1.0
 Status: Approved
 Last Updated: YYYY-MM-DD
