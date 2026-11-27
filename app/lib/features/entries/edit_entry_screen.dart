@@ -51,8 +51,11 @@ class EditEntryScreen extends StatelessWidget {
 
     try {
       await EntryRepository(vaultId: entry.vaultId).updateEntry(updated);
+      final entries =
+          await EntryRepository(vaultId: entry.vaultId).loadEntries();
       if (!context.mounted) return;
-      Navigator.pop(context, updated);
+      Navigator.pop(
+          context, entries.firstWhere((value) => value.id == entry.id));
     } catch (_) {
       if (!context.mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(

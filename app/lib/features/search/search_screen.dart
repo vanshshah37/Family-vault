@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../../core/constants/categories.dart';
 import '../../models/entry.dart';
 import '../../repositories/entry_repository.dart';
+import '../../services/entry_sync_service.dart';
 import '../../utils/credential_fields.dart';
 import '../../utils/entry_sort_option.dart';
 import '../../utils/sort_preference_store.dart';
@@ -52,15 +53,21 @@ class _SearchScreenState extends State<SearchScreen> {
   void initState() {
     super.initState();
     _searchController.addListener(_onQueryChanged);
+    EntrySyncService.changes.addListener(_onRemoteChange);
     _loadEntries();
     _loadSortPreference();
   }
 
   @override
   void dispose() {
+    EntrySyncService.changes.removeListener(_onRemoteChange);
     _searchController.removeListener(_onQueryChanged);
     _searchController.dispose();
     super.dispose();
+  }
+
+  void _onRemoteChange() {
+    if (EntrySyncService.changes.value == widget.vaultId) _loadEntries();
   }
 
   /// Triggers a synchronous, in-memory re-filter on every keystroke.
@@ -75,7 +82,8 @@ class _SearchScreenState extends State<SearchScreen> {
   Future<void> _loadEntries() async {
     setState(() => _status = _LoadStatus.loading);
     try {
-      final entries = await EntryRepository(vaultId: widget.vaultId).loadEntries();
+      final entries =
+          await EntryRepository(vaultId: widget.vaultId).loadEntries();
       if (!mounted) return;
       setState(() {
         _allEntries = entries;
@@ -170,14 +178,14 @@ class _SearchScreenState extends State<SearchScreen> {
   }
 
   Future<void> _openEntry(Entry entry) async {
-  await Navigator.push(
-    context,
-    MaterialPageRoute(builder: (_) => EntryDetailsScreen(entry: entry)),
-  );
+    await Navigator.push(
+      context,
+      MaterialPageRoute(builder: (_) => EntryDetailsScreen(entry: entry)),
+    );
 
-  if (!mounted) return;
-  await _loadEntries();
-}
+    if (!mounted) return;
+    await _loadEntries();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -327,10 +335,12 @@ class _SearchScreenState extends State<SearchScreen> {
           children: [
             Icon(icon, size: 48, color: Theme.of(context).colorScheme.primary),
             const SizedBox(height: 16),
-            Text(title, style: textTheme.titleMedium, textAlign: TextAlign.center),
+            Text(title,
+                style: textTheme.titleMedium, textAlign: TextAlign.center),
             if (subtitle != null) ...[
               const SizedBox(height: 8),
-              Text(subtitle, style: textTheme.bodyMedium, textAlign: TextAlign.center),
+              Text(subtitle,
+                  style: textTheme.bodyMedium, textAlign: TextAlign.center),
             ],
           ],
         ),

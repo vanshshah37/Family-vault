@@ -1,4 +1,7 @@
+import 'dart:convert';
+
 import 'package:cloud_firestore/cloud_firestore.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/family_vault.dart';
 import '../models/user_profile.dart';
@@ -37,6 +40,11 @@ class VaultRepository {
 
   final FirebaseFirestore _firestore;
 
+  Future<void> forgetVerifiedVaults(String uid) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('verified_vaults_$uid');
+  }
+
   static const int _maxVaultIdAttempts = 5;
   static const int _maxBatchWrites = 450;
 
@@ -52,9 +60,9 @@ class VaultRepository {
 
   Future<void> saveUserProfile(UserProfile profile) async {
     await _users.doc(profile.uid).set(
-      profile.toMap(),
-      SetOptions(merge: true),
-    );
+          profile.toMap(),
+          SetOptions(merge: true),
+        );
   }
 
   // ---------------------------------------------------------------------
@@ -62,6 +70,39 @@ class VaultRepository {
   // ---------------------------------------------------------------------
 
   Future<List<VaultMembership>> loadMemberships(String uid) async {
+    final prefs = await SharedPreferences.getInstance();
+    final key = 'verified_vaults_$uid';
+    try {
+      final memberships = await _loadServerMemberships(uid);
+      await prefs.setString(
+          key,
+          jsonEncode([
+            for (final membership in memberships)
+              {
+                'vault': membership.vault.toMap(),
+                'member': membership.member.toMap()
+              },
+          ]));
+      return memberships;
+    } on FirebaseException catch (error) {
+      if (!['unavailable', 'deadline-exceeded'].contains(error.code)) rethrow;
+      final cached = prefs.getString(key);
+      if (cached == null) rethrow;
+      final records = jsonDecode(cached) as List;
+      if (records.isEmpty) rethrow;
+      return [
+        for (final item in records)
+          VaultMembership(
+            vault: FamilyVault.fromMap(
+                Map<String, Object?>.from(item['vault'] as Map)),
+            member: VaultMember.fromMap(
+                Map<String, Object?>.from(item['member'] as Map)),
+          ),
+      ];
+    }
+  }
+
+  Future<List<VaultMembership>> _loadServerMemberships(String uid) async {
     final memberDocs = await _firestore
         .collectionGroup('members')
         .where('uid', isEqualTo: uid)
@@ -154,11 +195,8 @@ class VaultRepository {
     required String vaultId,
     required String uid,
   }) async {
-    final snap = await _vaults
-        .doc(vaultId)
-        .collection('members')
-        .doc(uid)
-        .get();
+    final snap =
+        await _vaults.doc(vaultId).collection('members').doc(uid).get();
     if (!snap.exists) return null;
     return VaultMember.fromMap(snap.data()!);
   }
@@ -167,11 +205,8 @@ class VaultRepository {
     required String vaultId,
     required String uid,
   }) async {
-    final snap = await _vaults
-        .doc(vaultId)
-        .collection('joinRequests')
-        .doc(uid)
-        .get();
+    final snap =
+        await _vaults.doc(vaultId).collection('joinRequests').doc(uid).get();
     if (!snap.exists) return null;
     return VaultJoinRequest.fromMap(snap.data()!);
   }
@@ -206,9 +241,7 @@ class VaultRepository {
         .collection('joinRequests')
         .where('status', isEqualTo: JoinRequestStatus.pending)
         .get();
-    return snap.docs
-        .map((d) => VaultJoinRequest.fromMap(d.data()))
-        .toList();
+    return snap.docs.map((d) => VaultJoinRequest.fromMap(d.data())).toList();
   }
 
   Future<void> acceptJoinRequest({
@@ -264,11 +297,7 @@ class VaultRepository {
     required String vaultId,
     required String memberUid,
   }) async {
-    await _vaults
-        .doc(vaultId)
-        .collection('members')
-        .doc(memberUid)
-        .delete();
+    await _vaults.doc(vaultId).collection('members').doc(memberUid).delete();
   }
 
   // ---------------------------------------------------------------------
@@ -313,9 +342,13 @@ class VaultRepository {
     if (!ownerMember.exists || ownerMember.data()?['role'] != 'owner') {
       throw StateError('Only the vault owner can delete this vault.');
     }
+    await vaultRef.update({'deleting': true});
 
     final membersSnap = await vaultRef.collection('members').get();
     final requestsSnap = await vaultRef.collection('joinRequests').get();
+    final entriesSnap = await vaultRef.collection('entries').get(
+          const GetOptions(source: Source.server),
+        );
 
     // Keep the owner's membership until the top-level vault is deleted.
     // That membership is what authorizes the owner-only child cleanup.
@@ -324,10 +357,12 @@ class VaultRepository {
           .where((doc) => doc.id != ownerUid)
           .map((doc) => doc.reference),
       ...requestsSnap.docs.map((doc) => doc.reference),
+      ...entriesSnap.docs.map((doc) => doc.reference),
     ];
 
     for (var start = 0; start < refsToDelete.length; start += _maxBatchWrites) {
-      final end = (start + _maxBatchWrites).clamp(0, refsToDelete.length).toInt();
+      final end =
+          (start + _maxBatchWrites).clamp(0, refsToDelete.length).toInt();
       final batch = _firestore.batch();
       for (final ref in refsToDelete.sublist(start, end)) {
         batch.delete(ref);
@@ -343,6 +378,4 @@ class VaultRepository {
     // parent. Remove the owner's membership as the final orphan cleanup.
     await ownerMemberRef.delete();
   }
-
-
 }

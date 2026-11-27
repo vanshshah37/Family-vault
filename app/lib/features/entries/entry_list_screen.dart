@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import '../../models/entry.dart';
 import '../../repositories/entry_repository.dart';
+import '../../services/entry_sync_service.dart';
 import '../../theme/app_theme.dart';
 import '../../utils/entry_sort_option.dart';
 import '../../utils/sort_preference_store.dart';
@@ -50,6 +51,17 @@ class _EntryListScreenState extends State<EntryListScreen> {
   void initState() {
     super.initState();
     _entriesFuture = _initialize();
+    EntrySyncService.changes.addListener(_onRemoteChange);
+  }
+
+  void _onRemoteChange() {
+    if (EntrySyncService.changes.value == widget.vaultId) _refresh();
+  }
+
+  @override
+  void dispose() {
+    EntrySyncService.changes.removeListener(_onRemoteChange);
+    super.dispose();
   }
 
   Future<List<Entry>> _initialize() async {

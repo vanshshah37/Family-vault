@@ -10,7 +10,7 @@ class DatabaseConstants {
   DatabaseConstants._();
 
   static const String databaseName = 'family_vault.db';
-  static const int databaseVersion = 2;
+  static const int databaseVersion = 4;
 
   static const String entriesTable = 'entries';
 
@@ -21,4 +21,6 @@ class DatabaseConstants {
   static const String columnCreatedAt = 'createdAt';
   static const String columnUpdatedAt = 'updatedAt';
   static const String columnData = 'data';
+  static const String columnSyncId = 'syncId';
+  static const String syncOutboxTable = 'entry_sync_outbox';
 }

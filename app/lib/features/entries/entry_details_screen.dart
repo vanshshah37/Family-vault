@@ -81,11 +81,13 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
                   const SizedBox(height: 16),
                   Text('Created', style: textTheme.bodySmall),
                   const SizedBox(height: 4),
-                  Text(_entry.createdAt.split('T').first, style: textTheme.bodyLarge),
+                  Text(_entry.createdAt.split('T').first,
+                      style: textTheme.bodyLarge),
                   const SizedBox(height: 16),
                   Text('Last Updated', style: textTheme.bodySmall),
                   const SizedBox(height: 4),
-                  Text(_entry.updatedAt.split('T').first, style: textTheme.bodyLarge),
+                  Text(_entry.updatedAt.split('T').first,
+                      style: textTheme.bodyLarge),
                   const SizedBox(height: 16),
                   Text('Updated By', style: textTheme.bodySmall),
                   const SizedBox(height: 4),
@@ -141,6 +143,11 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
                 ],
               ),
             ),
+            if (_entry.syncId == null && _entry.id != null)
+              TextButton(
+                onPressed: _shareLocalEntry,
+                child: const Text('Share this entry with the vault'),
+              ),
             const SizedBox(height: 16),
             Row(
               children: [
@@ -217,9 +224,8 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
     final resolvedValue = value ?? '';
     final hasValue = resolvedValue.isNotEmpty;
     final dotCount = hasValue ? resolvedValue.length.clamp(6, 12).toInt() : 0;
-    final displayText = !hasValue
-        ? '—'
-        : (visible ? resolvedValue : '•' * dotCount);
+    final displayText =
+        !hasValue ? '—' : (visible ? resolvedValue : '•' * dotCount);
 
     return Row(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -284,6 +290,40 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
     );
     if (updated != null && mounted) {
       setState(() => _entry = updated);
+    }
+  }
+
+  Future<void> _shareLocalEntry() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('Share this entry?'),
+        content: const Text(
+            'Approved vault members will be able to view and edit it.'),
+        actions: [
+          TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel')),
+          FilledButton(
+              onPressed: () => Navigator.pop(context, true),
+              child: const Text('Share')),
+        ],
+      ),
+    );
+    if (!mounted || confirmed != true) return;
+    try {
+      final repository = EntryRepository(vaultId: _entry.vaultId);
+      await repository.shareEntry(_entry.id!);
+      final entries = await repository.loadEntries();
+      if (!mounted) return;
+      setState(
+          () => _entry = entries.firstWhere((entry) => entry.id == _entry.id));
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not share this entry.')),
+        );
+      }
     }
   }
 

@@ -29,12 +29,18 @@ service cloud.firestore {
     match /vaults/{vaultId} {
 
       function isVaultMember() {
+        let member = /databases/$(database)/documents/vaults/$(vaultId)/members/$(request.auth.uid);
+        let vault = /databases/$(database)/documents/vaults/$(vaultId);
         return isSignedIn() &&
-          exists(/databases/$(database)/documents/vaults/$(vaultId)/members/$(request.auth.uid));
+          exists(vault) && exists(member) &&
+          get(member).data.uid == request.auth.uid &&
+          (get(member).data.role == 'member' ||
+            (get(member).data.role == 'owner' && get(vault).data.ownerUid == request.auth.uid));
       }
 
       function isVaultOwner() {
         return isSignedIn() &&
+          get(/databases/$(database)/documents/vaults/$(vaultId)).data.ownerUid == request.auth.uid &&
           get(/databases/$(database)/documents/vaults/$(vaultId)/members/$(request.auth.uid)).data.role == 'owner';
       }
 
@@ -47,18 +53,50 @@ service cloud.firestore {
       // Only the owner may permanently delete the vault.
       // The client deletes members/requests first and deletes this document
       // while the owner's membership still exists.
-      allow update: if false;
+      allow update: if isVaultOwner() &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['deleting']) &&
+        request.resource.data.deleting == true;
       allow delete: if isSignedIn() && resource.data.ownerUid == request.auth.uid;
 
+      match /entries/{entryId} {
+        function acceptsWrites() {
+          return isVaultMember() &&
+            get(/databases/$(database)/documents/vaults/$(vaultId)).data.get('deleting', false) == false;
+        }
+        function validEntry() {
+          let record = request.resource.data;
+          return record.revision is int &&
+            record.operationId is string &&
+            record.updatedByUid == request.auth.uid &&
+            record.deleted is bool &&
+            record.keys().hasOnly(['revision', 'operationId', 'updatedByUid', 'deleted', 'entry']) &&
+            ((record.deleted && !('entry' in record)) ||
+              (!record.deleted && record.entry is map &&
+                record.entry.keys().hasOnly(['category', 'owner', 'createdAt', 'updatedAt', 'data']) &&
+                record.entry.category is string && record.entry.owner is string &&
+                record.entry.createdAt is string && record.entry.updatedAt is string &&
+                record.entry.data is map && !('__previousPassword' in record.entry.data)));
+        }
+        allow read: if isVaultMember();
+        allow create: if acceptsWrites() && validEntry() &&
+          request.resource.data.revision == 1 && !request.resource.data.deleted;
+        allow update: if acceptsWrites() && validEntry() &&
+          !resource.data.deleted && request.resource.data.revision == resource.data.revision + 1;
+        allow delete: if isVaultOwner();
+      }
+
       match /members/{memberUid} {
-        allow get: if isVaultMember();
+        // The join screen checks the caller's membership before requesting access.
+        allow get: if isOwnUid(memberUid) || isVaultMember();
 
         allow list: if isVaultMember() ||
           (isSignedIn() && resource.data.uid == request.auth.uid);
 
-        allow create: if isSignedIn() && (
-          (memberUid == request.auth.uid && request.resource.data.role == 'owner') ||
-          (isVaultOwner() && request.resource.data.role == 'member')
+        allow create: if isSignedIn() && request.resource.data.uid == memberUid && (
+          (memberUid == request.auth.uid && request.resource.data.role == 'owner' &&
+            getAfter(/databases/$(database)/documents/vaults/$(vaultId)).data.ownerUid == request.auth.uid) ||
+          (isVaultOwner() && request.resource.data.role == 'member' &&
+            get(/databases/$(database)/documents/vaults/$(vaultId)).data.get('deleting', false) == false)
         );
 
         allow update: if false;
@@ -80,6 +118,8 @@ service cloud.firestore {
         allow list: if isVaultOwner();
 
         allow create: if isOwnUid(requestUid) &&
+          exists(/databases/$(database)/documents/vaults/$(vaultId)) &&
+          get(/databases/$(database)/documents/vaults/$(vaultId)).data.get('deleting', false) == false &&
           request.resource.data.status == 'pending' &&
           !exists(/databases/$(database)/documents/vaults/$(vaultId)/members/$(requestUid));
 

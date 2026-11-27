@@ -1,9 +1,12 @@
 import 'dart:io';
+import 'dart:convert';
+import 'dart:math';
 
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'database_constants.dart';
+import '../utils/credential_fields.dart';
 
 /// Owns the SQLite [Database] lifecycle: resolving the file path, opening
 /// it, and creating the schema on first run.
@@ -49,6 +52,8 @@ class DatabaseService {
             ${DatabaseConstants.columnData} TEXT NOT NULL
           )
         ''');
+        await _createSyncSchema(db);
+        await _addSyncOwnership(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -57,8 +62,162 @@ class DatabaseService {
             'ADD COLUMN ${DatabaseConstants.columnVaultId} TEXT',
           );
         }
+        if (oldVersion < 3) {
+          await _createSyncSchema(db);
+        }
+        if (oldVersion < 4) await _addSyncOwnership(db);
       },
     );
+  }
+
+  Future<void> _addSyncOwnership(Database db) async {
+    await db.execute('ALTER TABLE entries ADD COLUMN syncUid TEXT');
+    await db.execute(
+        'ALTER TABLE entries ADD COLUMN revision INTEGER NOT NULL DEFAULT 0');
+    await db.execute('DROP INDEX entries_vault_sync_id');
+    await db.execute('CREATE UNIQUE INDEX entries_account_vault_sync_id '
+        'ON entries (syncUid, vaultId, syncId)');
+  }
+
+  static final _random = Random.secure();
+  static String _newId() => List.generate(
+        24,
+        (_) => _random.nextInt(256).toRadixString(16).padLeft(2, '0'),
+      ).join();
+
+  static const _outbox = DatabaseConstants.syncOutboxTable;
+  static const _entries = DatabaseConstants.entriesTable;
+
+  Future<void> _queue(
+    Transaction txn,
+    String uid,
+    String vault,
+    String syncId,
+    int revision,
+    Map<String, Object?>? row,
+  ) async {
+    String? payload;
+    if (row != null) {
+      final data =
+          Map<String, dynamic>.from(jsonDecode(row['data'] as String) as Map);
+      data.remove(CredentialFields.previousPasswordKey);
+      payload = jsonEncode({
+        for (final key in ['category', 'owner', 'createdAt', 'updatedAt'])
+          key: row[key],
+        'data': data,
+      });
+    }
+    await txn.insert(_outbox, {
+      'operationId': _newId(),
+      'accountUid': uid,
+      'vaultId': vault,
+      'syncId': syncId,
+      'baseRevision': revision,
+      'payload': payload,
+    });
+  }
+
+  Future<List<Map<String, Object?>>> pending(String uid, String vault) async =>
+      (await _db).query(_outbox,
+          where: 'accountUid = ? AND vaultId = ?',
+          whereArgs: [uid, vault],
+          orderBy: 'sequence');
+
+  Future<void> acknowledge(String operationId) async {
+    await (await _db)
+        .delete(_outbox, where: 'operationId = ?', whereArgs: [operationId]);
+  }
+
+  Future<bool> applyRemote(String uid, String vault, String syncId,
+      int revision, Map<String, Object?>? payload) async {
+    return (await _db).transaction((txn) async {
+      const scope = 'syncUid = ? AND vaultId = ? AND syncId = ?';
+      final args = [uid, vault, syncId];
+      if ((await txn.query(_outbox,
+              columns: ['sequence'],
+              where: 'accountUid = ? AND vaultId = ? AND syncId = ?',
+              whereArgs: args,
+              limit: 1))
+          .isNotEmpty) {
+        return false;
+      }
+      final rows =
+          await txn.query(_entries, where: scope, whereArgs: args, limit: 1);
+      final old = rows.firstOrNull;
+      if (old != null && (old['revision'] as int) >= revision) return false;
+      if (payload == null) {
+        return await txn.delete(_entries, where: scope, whereArgs: args) > 0;
+      }
+      final data = Map<String, dynamic>.from(
+          jsonDecode(payload['data'] as String) as Map);
+      data.remove(CredentialFields.previousPasswordKey);
+      if (old != null) {
+        final history = (jsonDecode(old['data'] as String)
+            as Map)[CredentialFields.previousPasswordKey];
+        if (history is String) {
+          data[CredentialFields.previousPasswordKey] = history;
+        }
+      }
+      final values = {
+        ...payload,
+        'data': jsonEncode(data),
+        'syncUid': uid,
+        'vaultId': vault,
+        'syncId': syncId,
+        'revision': revision
+      };
+      if (old == null) {
+        await txn.insert(_entries, values);
+      } else {
+        await txn.update(_entries, values, where: scope, whereArgs: args);
+      }
+      return true;
+    });
+  }
+
+  Future<void> shareEntry(int id, String vault, String uid) async {
+    await (await _db).transaction((txn) async {
+      const scope = 'id = ? AND vaultId = ? AND syncId IS NULL';
+      final rows =
+          await txn.query(_entries, where: scope, whereArgs: [id, vault]);
+      if (rows.isEmpty) {
+        throw StateError('Entry is already shared or unavailable.');
+      }
+      final syncId = _newId();
+      await txn.update(
+          _entries, {'syncId': syncId, 'syncUid': uid, 'revision': 1},
+          where: scope, whereArgs: [id, vault]);
+      await _queue(txn, uid, vault, syncId, 0, rows.single);
+    });
+  }
+
+  Future<void> _createSyncSchema(Database db) async {
+    await db.execute(
+      'ALTER TABLE ${DatabaseConstants.entriesTable} '
+      'ADD COLUMN ${DatabaseConstants.columnSyncId} TEXT',
+    );
+    await db.execute('''
+      CREATE UNIQUE INDEX entries_vault_sync_id
+      ON ${DatabaseConstants.entriesTable} (
+        ${DatabaseConstants.columnVaultId},
+        ${DatabaseConstants.columnSyncId}
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE ${DatabaseConstants.syncOutboxTable} (
+        sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+        operationId TEXT NOT NULL UNIQUE,
+        accountUid TEXT NOT NULL,
+        vaultId TEXT NOT NULL,
+        syncId TEXT NOT NULL,
+        baseRevision INTEGER NOT NULL CHECK (baseRevision >= 0),
+        payload TEXT
+      )
+    ''');
+    await db.execute('''
+      CREATE INDEX entry_sync_outbox_account_vault
+      ON ${DatabaseConstants.syncOutboxTable} (accountUid, vaultId, sequence)
+    ''');
   }
 
   /// Assigns legacy entries created before vault-scoped storage to the
@@ -76,48 +235,67 @@ class DatabaseService {
 
   /// Inserts a raw row map (from `Entry.toMap()`) and returns the new
   /// auto-generated id.
-  Future<int> insertEntry(Map<String, Object?> values) async {
+  Future<int> insertEntry(Map<String, Object?> values, {String? uid}) async {
     final db = await _db;
-    return db.insert(DatabaseConstants.entriesTable, values);
+    if (uid == null) return db.insert(_entries, values);
+    return db.transaction((txn) async {
+      final syncId = _newId();
+      final id = await txn.insert(_entries,
+          {...values, 'syncId': syncId, 'syncUid': uid, 'revision': 1});
+      await _queue(txn, uid, values['vaultId'] as String, syncId, 0, values);
+      return id;
+    });
   }
 
   /// Returns only rows belonging to [vaultId].
-  Future<List<Map<String, Object?>>> queryEntries(String vaultId) async {
+  Future<List<Map<String, Object?>>> queryEntries(String vaultId,
+      {String? uid}) async {
     final db = await _db;
     return db.query(
       DatabaseConstants.entriesTable,
-      where: '${DatabaseConstants.columnVaultId} = ?',
-      whereArgs: [vaultId],
+      where: 'vaultId = ? AND (syncUid IS NULL OR syncUid = ?)',
+      whereArgs: [vaultId, uid ?? ''],
     );
   }
 
   /// Updates the row with the given [id] only when it belongs to [vaultId].
-  Future<int> updateEntry(
-    int id,
-    String vaultId,
-    Map<String, Object?> values,
-  ) async {
+  Future<int> updateEntry(int id, String vaultId, Map<String, Object?> values,
+      {String? uid, int? expectedRevision}) async {
     final db = await _db;
-    return db.update(
-      DatabaseConstants.entriesTable,
-      values,
-      where:
-          '${DatabaseConstants.columnId} = ? AND '
-          '${DatabaseConstants.columnVaultId} = ?',
-      whereArgs: [id, vaultId],
-    );
+    return _mutate(db, id, vaultId, uid, values,
+        expectedRevision: expectedRevision);
   }
 
   /// Permanently deletes the row with the given [id] only when it belongs
   /// to [vaultId].
-  Future<int> deleteEntry(int id, String vaultId) async {
+  Future<int> deleteEntry(int id, String vaultId, {String? uid}) async {
     final db = await _db;
-    return db.delete(
-      DatabaseConstants.entriesTable,
-      where:
-          '${DatabaseConstants.columnId} = ? AND '
-          '${DatabaseConstants.columnVaultId} = ?',
-      whereArgs: [id, vaultId],
-    );
+    return _mutate(db, id, vaultId, uid, null);
+  }
+
+  Future<int> _mutate(Database db, int id, String vault, String? uid,
+      Map<String, Object?>? values,
+      {int? expectedRevision}) {
+    return db.transaction((txn) async {
+      const scope =
+          'id = ? AND vaultId = ? AND (syncUid IS NULL OR syncUid = ?)';
+      final args = [id, vault, uid ?? ''];
+      final rows = await txn.query(_entries, where: scope, whereArgs: args);
+      if (rows.isEmpty) return 0;
+      final row = rows.single;
+      final syncId = row['syncId'] as String?;
+      final revision = row['revision'] as int;
+      if (expectedRevision != null && expectedRevision != revision) {
+        throw StateError('The entry changed. Reopen it before editing.');
+      }
+      if (syncId != null) {
+        await _queue(txn, uid!, vault, syncId, revision, values);
+      }
+      if (values == null) {
+        return txn.delete(_entries, where: scope, whereArgs: args);
+      }
+      return txn.update(_entries, {...values, 'revision': revision + 1},
+          where: scope, whereArgs: args);
+    });
   }
 }

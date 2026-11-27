@@ -45,6 +45,7 @@ class _JoinVaultScreenState extends State<JoinVaultScreen> {
 
     try {
       final vault = await _vaultRepository.findVaultById(vaultId);
+      if (!mounted) return;
       if (vault == null) {
         setState(() {
           _isSubmitting = false;
@@ -57,6 +58,7 @@ class _JoinVaultScreenState extends State<JoinVaultScreen> {
         vaultId: vaultId,
         uid: user.uid,
       );
+      if (!mounted) return;
       if (existingMembership != null) {
         setState(() {
           _isSubmitting = false;
@@ -69,6 +71,7 @@ class _JoinVaultScreenState extends State<JoinVaultScreen> {
         vaultId: vaultId,
         uid: user.uid,
       );
+      if (!mounted) return;
       if (existingRequest != null && existingRequest.status == 'pending') {
         // Already pending — show the same confirmation state rather
         // than writing again or erroring.
@@ -89,6 +92,18 @@ class _JoinVaultScreenState extends State<JoinVaultScreen> {
       setState(() {
         _isSubmitting = false;
         _requestSent = true;
+      });
+    } on FirebaseException catch (error) {
+      if (!mounted) return;
+      setState(() {
+        _isSubmitting = false;
+        _errorMessage = switch (error.code) {
+          'permission-denied' =>
+            "Firestore denied the join request. Check the deployed vault rules.",
+          'unavailable' || 'deadline-exceeded' =>
+            "Couldn't reach Firestore. Please try again.",
+          _ => "Couldn't send the join request (${error.code}).",
+        };
       });
     } catch (_) {
       if (!mounted) return;

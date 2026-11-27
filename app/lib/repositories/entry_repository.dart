@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 
 import '../database/database_service.dart';
 import '../models/entry.dart';
+import '../services/entry_sync_service.dart';
 import '../utils/credential_fields.dart';
 
 /// Persistence boundary for local Entries.
@@ -19,12 +20,22 @@ class EntryRepository {
 
   final String vaultId;
   final DatabaseService _databaseService;
+  String? get _uid => FirebaseAuth.instance.currentUser?.uid;
+
+  Future<void> shareEntry(int id) async {
+    final uid = _uid;
+    if (uid == null) throw StateError('Sign in to share an entry.');
+    await _databaseService.shareEntry(id, vaultId, uid);
+    EntrySyncService.notifyLocalChange(vaultId);
+  }
 
   /// Saves a new Entry into this repository's vault.
-  Future<int> saveEntry(Entry entry) {
+  Future<int> saveEntry(Entry entry) async {
     _assertEntryBelongsToVault(entry);
     final stamped = _stampUpdatedBy(entry);
-    return _databaseService.insertEntry(stamped.toMap());
+    final id = await _databaseService.insertEntry(stamped.toMap(), uid: _uid);
+    EntrySyncService.notifyLocalChange(vaultId);
+    return id;
   }
 
   /// Loads only entries belonging to this repository's vault.
@@ -35,7 +46,7 @@ class EntryRepository {
   /// duplicated into every vault.
   Future<List<Entry>> loadEntries() async {
     await _databaseService.assignLegacyEntriesToVault(vaultId);
-    final rows = await _databaseService.queryEntries(vaultId);
+    final rows = await _databaseService.queryEntries(vaultId, uid: _uid);
     return rows.map(Entry.fromMap).toList();
   }
 
@@ -43,25 +54,31 @@ class EntryRepository {
   Future<void> updateEntry(Entry entry) async {
     _assertEntryBelongsToVault(entry);
 
+    final uid = _uid;
     final previous = await _findById(entry.id);
     final withMetadata = _applyPasswordHistoryAndStamp(entry, previous);
     final updatedRows = await _databaseService.updateEntry(
       entry.id!,
       vaultId,
       withMetadata.toMap(),
+      uid: uid,
+      expectedRevision: entry.revision,
     );
 
     if (updatedRows != 1) {
       throw StateError('Entry does not belong to the selected vault.');
     }
+    EntrySyncService.notifyLocalChange(vaultId);
   }
 
   /// Permanently deletes an entry, but only if it belongs to this vault.
   Future<void> deleteEntry(int id) async {
-    final deletedRows = await _databaseService.deleteEntry(id, vaultId);
+    final deletedRows =
+        await _databaseService.deleteEntry(id, vaultId, uid: _uid);
     if (deletedRows != 1) {
       throw StateError('Entry does not belong to the selected vault.');
     }
+    EntrySyncService.notifyLocalChange(vaultId);
   }
 
   Future<Entry?> _findById(int? id) async {

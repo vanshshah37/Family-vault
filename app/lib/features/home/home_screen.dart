@@ -1,8 +1,11 @@
 import 'package:flutter/material.dart';
+import 'package:firebase_auth/firebase_auth.dart';
 
 import '../../core/constants/categories.dart';
 import '../../navigation/app_router.dart';
 import '../../repositories/entry_repository.dart';
+import '../../services/entry_sync_service.dart';
+import '../vault/vault_gate_screen.dart';
 import '../../widgets/category_card.dart';
 import '../../widgets/dashboard_card.dart';
 import '../../widgets/stat_card.dart';
@@ -36,6 +39,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  EntrySyncService? _sync;
   static const String _placeholder = '—';
 
   String _accountsCountDisplay = _placeholder;
@@ -45,7 +49,39 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   void initState() {
     super.initState();
+    final user = FirebaseAuth.instance.currentUser;
+    if (user != null) {
+      _sync = EntrySyncService(widget.vaultId, user.uid);
+      _sync!.status.addListener(_onSyncStatus);
+      _sync!.start();
+      EntrySyncService.changes.addListener(_onEntriesChanged);
+    }
     _loadDashboardData();
+  }
+
+  void _onEntriesChanged() {
+    if (EntrySyncService.changes.value == widget.vaultId) _loadDashboardData();
+  }
+
+  void _onSyncStatus() {
+    if (_sync?.status.value != EntrySyncStatus.revoked || !mounted) return;
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(
+          builder: (_) => VaultGateScreen(
+                uid: user.uid,
+                displayName: user.displayName ?? 'Family Member',
+              )),
+      (_) => false,
+    );
+  }
+
+  @override
+  void dispose() {
+    EntrySyncService.changes.removeListener(_onEntriesChanged);
+    _sync?.dispose();
+    super.dispose();
   }
 
   /// Loads every entry via [EntryRepository] and computes the three
@@ -55,83 +91,84 @@ class _HomeScreenState extends State<HomeScreen> {
   /// `_isLoading` guard is used: every refresh requested after returning
   /// from the creation or CRUD flow is allowed to run.
   Future<void> _loadDashboardData() async {
-  try {
-    final entries = await EntryRepository(vaultId: widget.vaultId).loadEntries();
+    try {
+      final entries =
+          await EntryRepository(vaultId: widget.vaultId).loadEntries();
 
-    int accountsCount = 0;
-    int documentsCount = 0;
+      int accountsCount = 0;
+      int documentsCount = 0;
 
-    DateTime? latestUpdatedAt;
+      DateTime? latestUpdatedAt;
 
-    for (final entry in entries) {
-      if (entry.category == 'Documents') {
-        documentsCount++;
-      } else {
-        accountsCount++;
+      for (final entry in entries) {
+        if (entry.category == 'Documents') {
+          documentsCount++;
+        } else {
+          accountsCount++;
+        }
+
+        final parsed = DateTime.tryParse(entry.updatedAt);
+        if (parsed != null &&
+            (latestUpdatedAt == null || parsed.isAfter(latestUpdatedAt))) {
+          latestUpdatedAt = parsed;
+        }
       }
 
-      final parsed = DateTime.tryParse(entry.updatedAt);
-      if (parsed != null &&
-          (latestUpdatedAt == null || parsed.isAfter(latestUpdatedAt))) {
-        latestUpdatedAt = parsed;
-      }
+      if (!mounted) return;
+
+      setState(() {
+        _accountsCountDisplay = accountsCount.toString();
+        _documentsCountDisplay = documentsCount.toString();
+        _lastUpdatedDisplay = _formatLastUpdated(latestUpdatedAt);
+      });
+    } catch (_) {
+      if (!mounted) return;
+
+      setState(() {
+        _accountsCountDisplay = _placeholder;
+        _documentsCountDisplay = _placeholder;
+        _lastUpdatedDisplay = _placeholder;
+      });
     }
-
-    if (!mounted) return;
-
-    setState(() {
-      _accountsCountDisplay = accountsCount.toString();
-      _documentsCountDisplay = documentsCount.toString();
-      _lastUpdatedDisplay = _formatLastUpdated(latestUpdatedAt);
-    });
-  } catch (_) {
-    if (!mounted) return;
-
-    setState(() {
-      _accountsCountDisplay = _placeholder;
-      _documentsCountDisplay = _placeholder;
-      _lastUpdatedDisplay = _placeholder;
-    });
   }
-}
 
   /// Today / Yesterday / dd/mm/yyyy / Never — compared in local time,
   /// using only Dart's built-in `DateTime` (no `intl` package).
   String _formatLastUpdated(DateTime? dateTime) {
-  if (dateTime == null) return 'Never';
+    if (dateTime == null) return 'Never';
 
-  final localDateTime = dateTime.toLocal();
-  final now = DateTime.now();
+    final localDateTime = dateTime.toLocal();
+    final now = DateTime.now();
 
-  final today = DateTime(now.year, now.month, now.day);
-  final date = DateTime(
-    localDateTime.year,
-    localDateTime.month,
-    localDateTime.day,
-  );
+    final today = DateTime(now.year, now.month, now.day);
+    final date = DateTime(
+      localDateTime.year,
+      localDateTime.month,
+      localDateTime.day,
+    );
 
-  final differenceInDays = today.difference(date).inDays;
+    final differenceInDays = today.difference(date).inDays;
 
-  final hour = localDateTime.hour == 0
-      ? 12
-      : localDateTime.hour > 12
-          ? localDateTime.hour - 12
-          : localDateTime.hour;
+    final hour = localDateTime.hour == 0
+        ? 12
+        : localDateTime.hour > 12
+            ? localDateTime.hour - 12
+            : localDateTime.hour;
 
-  final minute = localDateTime.minute.toString().padLeft(2, '0');
-  final period = localDateTime.hour >= 12 ? 'PM' : 'AM';
+    final minute = localDateTime.minute.toString().padLeft(2, '0');
+    final period = localDateTime.hour >= 12 ? 'PM' : 'AM';
 
-  final time = '$hour:$minute $period';
+    final time = '$hour:$minute $period';
 
-  if (differenceInDays == 0) {
-    return 'Today, $time';
+    if (differenceInDays == 0) {
+      return 'Today, $time';
+    }
+
+    final day = localDateTime.day.toString().padLeft(2, '0');
+    final month = localDateTime.month.toString().padLeft(2, '0');
+
+    return '$day/$month/${localDateTime.year}, $time';
   }
-
-  final day = localDateTime.day.toString().padLeft(2, '0');
-  final month = localDateTime.month.toString().padLeft(2, '0');
-
-  return '$day/$month/${localDateTime.year}, $time';
-}
 
   @override
   Widget build(BuildContext context) {
@@ -151,7 +188,8 @@ class _HomeScreenState extends State<HomeScreen> {
           IconButton(
             icon: const Icon(Icons.group_rounded),
             tooltip: 'Vault Settings',
-            onPressed: () => AppRouter.openVaultSettings(context, widget.vaultId),
+            onPressed: () =>
+                AppRouter.openVaultSettings(context, widget.vaultId),
           ),
         ],
       ),
@@ -185,6 +223,25 @@ class _HomeScreenState extends State<HomeScreen> {
             ),
             const SizedBox(height: 24),
             _buildStatistics(),
+            if (_sync case final sync?)
+              ValueListenableBuilder<EntrySyncStatus>(
+                valueListenable: sync.status,
+                builder: (_, value, __) => TextButton(
+                  onPressed: sync.sync,
+                  child: Text(switch (value) {
+                    EntrySyncStatus.pending => 'Pending sync',
+                    EntrySyncStatus.syncing => 'Syncing…',
+                    EntrySyncStatus.synced => 'Synced',
+                    EntrySyncStatus.conflict =>
+                      'Sync conflict. Local changes kept.',
+                    EntrySyncStatus.unavailable =>
+                      'Sync unavailable. Saved on this device.',
+                    EntrySyncStatus.revoked => 'Vault access unavailable.',
+                    EntrySyncStatus.denied =>
+                      'Firestore denied sync. Check the deployed rules. Saved on this device.',
+                  }),
+                ),
+              ),
             const SizedBox(height: 24),
             Text(
               'Categories',
@@ -199,78 +256,78 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 
   Widget _buildStatistics() {
-  final stats = [
-    _StatItem(
-      icon: Icons.account_balance_wallet_rounded,
-      value: _accountsCountDisplay,
-      label: 'Accounts',
-    ),
-    _StatItem(
-      icon: Icons.description_rounded,
-      value: _documentsCountDisplay,
-      label: 'Documents',
-    ),
-    _StatItem(
-      icon: Icons.cloud_done_rounded,
-      value: _lastUpdatedDisplay,
-      label: 'Last Updated',
-    ),
-  ];
+    final stats = [
+      _StatItem(
+        icon: Icons.account_balance_wallet_rounded,
+        value: _accountsCountDisplay,
+        label: 'Accounts',
+      ),
+      _StatItem(
+        icon: Icons.description_rounded,
+        value: _documentsCountDisplay,
+        label: 'Documents',
+      ),
+      _StatItem(
+        icon: Icons.cloud_done_rounded,
+        value: _lastUpdatedDisplay,
+        label: 'Last Updated',
+      ),
+    ];
 
-  return LayoutBuilder(
-    builder: (context, constraints) {
-      if (constraints.maxWidth < 600) {
-        return Column(
-          children: [
-            Row(
-              children: [
-                Expanded(
-                  child: StatCard(
-                    icon: stats[0].icon,
-                    value: stats[0].value,
-                    label: stats[0].label,
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        if (constraints.maxWidth < 600) {
+          return Column(
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: StatCard(
+                      icon: stats[0].icon,
+                      value: stats[0].value,
+                      label: stats[0].label,
+                    ),
                   ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: StatCard(
-                    icon: stats[1].icon,
-                    value: stats[1].value,
-                    label: stats[1].label,
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: StatCard(
+                      icon: stats[1].icon,
+                      value: stats[1].value,
+                      label: stats[1].label,
+                    ),
                   ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 12),
-            SizedBox(
-              width: double.infinity,
-              child: StatCard(
-                icon: stats[2].icon,
-                value: stats[2].value,
-                label: stats[2].label,
+                ],
               ),
-            ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                child: StatCard(
+                  icon: stats[2].icon,
+                  value: stats[2].value,
+                  label: stats[2].label,
+                ),
+              ),
+            ],
+          );
+        }
+
+        return Row(
+          children: [
+            for (var i = 0; i < stats.length; i++) ...[
+              if (i != 0) const SizedBox(width: 12),
+              Expanded(
+                child: StatCard(
+                  icon: stats[i].icon,
+                  value: stats[i].value,
+                  label: stats[i].label,
+                ),
+              ),
+            ],
           ],
         );
-      }
-
-      return Row(
-        children: [
-          for (var i = 0; i < stats.length; i++) ...[
-            if (i != 0) const SizedBox(width: 12),
-            Expanded(
-              child: StatCard(
-                icon: stats[i].icon,
-                value: stats[i].value,
-                label: stats[i].label,
-              ),
-            ),
-          ],
-        ],
-      );
-    },
-  );
-}
+      },
+    );
+  }
 
   Widget _buildCategories(BuildContext context) {
     return GridView.builder(
