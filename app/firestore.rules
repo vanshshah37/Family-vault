@@ -73,7 +73,8 @@ service cloud.firestore {
             ((record.deleted && !('entry' in record)) ||
               (!record.deleted && record.entry is map &&
                 record.entry.keys().hasOnly(['category', 'owner', 'createdAt', 'updatedAt', 'data']) &&
-                record.entry.category is string && record.entry.owner is string &&
+                record.entry.category is string && record.entry.category != 'Documents' &&
+                record.entry.owner is string &&
                 record.entry.createdAt is string && record.entry.updatedAt is string &&
                 record.entry.data is map && !('__previousPassword' in record.entry.data)));
         }
@@ -81,7 +82,9 @@ service cloud.firestore {
         allow create: if acceptsWrites() && validEntry() &&
           request.resource.data.revision == 1 && !request.resource.data.deleted;
         allow update: if acceptsWrites() && validEntry() &&
-          !resource.data.deleted && request.resource.data.revision == resource.data.revision + 1;
+          !resource.data.deleted && request.resource.data.revision == resource.data.revision + 1 &&
+          (resource.data.entry.category != 'Documents' ||
+            (isVaultOwner() && request.resource.data.deleted));
         allow delete: if isVaultOwner();
       }
 
