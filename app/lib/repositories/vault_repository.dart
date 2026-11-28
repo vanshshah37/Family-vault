@@ -116,11 +116,12 @@ class VaultRepository {
       final vaultSnap = await vaultRef.get(
         const GetOptions(source: Source.server),
       );
-      if (!vaultSnap.exists) continue;
+      final data = vaultSnap.data();
+      if (data == null || data['deleted'] == true) continue;
 
       memberships.add(
         VaultMembership(
-          vault: FamilyVault.fromMap(vaultSnap.data()!),
+          vault: FamilyVault.fromMap(data),
           member: VaultMember.fromMap(memberDoc.data()),
         ),
       );
@@ -145,7 +146,14 @@ class VaultRepository {
       try {
         return await _firestore.runTransaction<FamilyVault>(
           (transaction) async {
-            final existing = await transaction.get(vaultRef);
+            final DocumentSnapshot<Map<String, dynamic>> existing;
+            try {
+              existing = await transaction.get(vaultRef);
+            } on FirebaseException catch (error) {
+              if (error.code != 'permission-denied') rethrow;
+              // A random candidate may already belong to another member.
+              throw _VaultIdCollisionException();
+            }
             if (existing.exists) {
               throw _VaultIdCollisionException();
             }
@@ -187,8 +195,9 @@ class VaultRepository {
 
   Future<FamilyVault?> findVaultById(String vaultId) async {
     final snap = await _vaults.doc(vaultId).get();
-    if (!snap.exists) return null;
-    return FamilyVault.fromMap(snap.data()!);
+    final data = snap.data();
+    if (data == null || data['deleted'] == true) return null;
+    return FamilyVault.fromMap(data);
   }
 
   Future<VaultMember?> findMembership({
@@ -254,6 +263,10 @@ class VaultRepository {
     final requestRef = vaultRef.collection('joinRequests').doc(requestUid);
 
     await _firestore.runTransaction((transaction) async {
+      final requested = await transaction.get(requestRef);
+      if (requested.data()?['status'] != JoinRequestStatus.pending) {
+        throw StateError('This join request is no longer pending.');
+      }
       final now = DateTime.now().toIso8601String();
       final newMember = VaultMember(
         uid: requestUid,
@@ -344,8 +357,9 @@ class VaultRepository {
     }
     await vaultRef.update({'deleting': true});
 
-    final membersSnap = await vaultRef.collection('members').get();
-    final requestsSnap = await vaultRef.collection('joinRequests').get();
+    const server = GetOptions(source: Source.server);
+    final membersSnap = await vaultRef.collection('members').get(server);
+    final requestsSnap = await vaultRef.collection('joinRequests').get(server);
     final entriesSnap = await vaultRef.collection('entries').get(
           const GetOptions(source: Source.server),
         );
@@ -370,12 +384,9 @@ class VaultRepository {
       await batch.commit();
     }
 
-    // The vault document is authorized using its ownerUid, so it can be
-    // deleted while the owner's membership still exists.
-    await vaultRef.delete();
-
-    // Firestore leaves subcollection documents behind after deleting the
-    // parent. Remove the owner's membership as the final orphan cleanup.
-    await ownerMemberRef.delete();
+    final finish = _firestore.batch();
+    finish.set(vaultRef, {'vaultId': vaultId, 'deleted': true});
+    finish.delete(ownerMemberRef);
+    await finish.commit();
   }
 }

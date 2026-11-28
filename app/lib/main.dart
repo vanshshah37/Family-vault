@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -33,6 +34,9 @@ Future<void> main() async {
   // included here. Run `flutterfire configure` once, selecting Android
   // and Windows, before this will compile.
   await Firebase.initializeApp(options: DefaultFirebaseOptions.currentPlatform);
+  // SQLite is the offline store. Avoid a second persisted copy in Firestore.
+  FirebaseFirestore.instance.settings =
+      const Settings(persistenceEnabled: false);
 
   // Phase 13: reads whether a PIN has ever been configured and the
   // saved Auto-Lock Timer preference (both local, via
@@ -69,4 +73,3 @@ class FamilyVaultApp extends StatelessWidget {
     );
   }
 }
-

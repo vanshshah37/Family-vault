@@ -45,16 +45,6 @@ class _JoinVaultScreenState extends State<JoinVaultScreen> {
     });
 
     try {
-      final vault = await _vaultRepository.findVaultById(vaultId);
-      if (!mounted) return;
-      if (vault == null) {
-        setState(() {
-          _isSubmitting = false;
-          _errorMessage = "That Vault ID wasn't found.";
-        });
-        return;
-      }
-
       final existingMembership = await _vaultRepository.findMembership(
         vaultId: vaultId,
         uid: user.uid,
@@ -100,7 +90,7 @@ class _JoinVaultScreenState extends State<JoinVaultScreen> {
         _isSubmitting = false;
         _errorMessage = switch (error.code) {
           'permission-denied' =>
-            "Firestore denied the join request. Check the deployed vault rules.",
+            "Couldn't request access. Check the Vault ID or ask its owner.",
           'unavailable' ||
           'deadline-exceeded' =>
             "Couldn't reach Firestore. Please try again.",

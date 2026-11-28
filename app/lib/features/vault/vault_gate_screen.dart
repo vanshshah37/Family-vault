@@ -97,17 +97,13 @@ class _VaultGateScreenState extends State<VaultGateScreen> {
         _isLoading = false;
         _errorMessage = null;
       });
-    } catch (error, stackTrace) {
-      debugPrint('Family Vault: membership query failed.');
-      debugPrint('UID: ${widget.uid}');
-      debugPrint('Error: $error');
-      debugPrint('$stackTrace');
-
+    } catch (_) {
       if (!mounted) return;
 
       setState(() {
         _isLoading = false;
-        _errorMessage = 'Couldn\'t load your vault memberships.\n\n$error';
+        _errorMessage =
+            'Couldn\'t load your vault memberships. Please try again.';
       });
     }
   }
@@ -125,10 +121,8 @@ class _VaultGateScreenState extends State<VaultGateScreen> {
           photoUrl: user.photoURL,
         ),
       );
-    } catch (error) {
-      debugPrint(
-        'Family Vault: failed to save user profile — $error',
-      );
+    } catch (_) {
+      // A profile update is optional and can be retried on the next open.
     }
   }
 

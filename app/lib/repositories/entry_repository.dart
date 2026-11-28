@@ -63,12 +63,9 @@ class EntryRepository {
 
   /// Loads only entries belonging to this repository's vault.
   ///
-  /// Rows created before vault-scoped storage were introduced have a null
-  /// vaultId after the SQLite migration. On the first vault load, those
-  /// legacy rows are assigned to that vault exactly once instead of being
-  /// duplicated into every vault.
+  /// Legacy rows without a verified account are retained in SQLite and
+  /// hidden until an explicit recovery path can confirm ownership.
   Future<List<Entry>> loadEntries() async {
-    await _databaseService.assignLegacyEntriesToVault(vaultId);
     final rows = await _databaseService.queryEntries(vaultId, uid: _uid);
     return rows.map(Entry.fromMap).toList();
   }

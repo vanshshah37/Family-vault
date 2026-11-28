@@ -247,16 +247,16 @@ class DatabaseService {
   Future<void> shareEntry(int id, String vault, String uid) async {
     await (await _db).transaction((txn) async {
       const scope =
-          'id = ? AND vaultId = ? AND syncId IS NULL AND trashedAt IS NULL';
+          'id = ? AND vaultId = ? AND syncUid = ? AND syncId IS NULL AND trashedAt IS NULL';
       final rows =
-          await txn.query(_entries, where: scope, whereArgs: [id, vault]);
+          await txn.query(_entries, where: scope, whereArgs: [id, vault, uid]);
       if (rows.isEmpty || rows.single['category'] == 'Documents') {
         throw StateError('Entry is already shared or unavailable.');
       }
       final syncId = _newId();
       await txn.update(
           _entries, {'syncId': syncId, 'syncUid': uid, 'revision': 1},
-          where: scope, whereArgs: [id, vault]);
+          where: scope, whereArgs: [id, vault, uid]);
       await _queue(txn, uid, vault, syncId, 0, rows.single);
     });
   }
@@ -290,26 +290,16 @@ class DatabaseService {
     ''');
   }
 
-  /// Assigns legacy entries created before vault-scoped storage to the
-  /// first vault opened after this migration. Existing rows have no
-  /// historical vault ID, so this is the only deterministic, non-duplicating
-  /// migration policy available.
-  Future<void> assignLegacyEntriesToVault(String vaultId) async {
-    final db = await _db;
-    await db.update(
-      DatabaseConstants.entriesTable,
-      {DatabaseConstants.columnVaultId: vaultId},
-      where: '${DatabaseConstants.columnVaultId} IS NULL',
-    );
-  }
-
   /// Inserts a raw row map (from `Entry.toMap()`) and returns the new
   /// auto-generated id.
   Future<int> insertEntry(Map<String, Object?> values,
       {String? uid, Future<void> Function(int id)? saveAttachment}) async {
+    if (uid == null || uid.isEmpty) {
+      throw StateError('Sign in to save vault entries.');
+    }
     final db = await _db;
     if (values['category'] == 'Documents') {
-      if (uid == null || saveAttachment == null) {
+      if (saveAttachment == null) {
         throw StateError('A local attachment is required.');
       }
       return db.transaction((txn) async {
@@ -318,7 +308,6 @@ class DatabaseService {
         return id;
       });
     }
-    if (uid == null) return db.insert(_entries, values);
     return db.transaction((txn) async {
       final syncId = _newId();
       final id = await txn.insert(_entries,
@@ -331,12 +320,12 @@ class DatabaseService {
   /// Returns only rows belonging to [vaultId].
   Future<List<Map<String, Object?>>> queryEntries(String vaultId,
       {String? uid}) async {
+    if (uid == null || uid.isEmpty) return [];
     final db = await _db;
     return db.query(
       DatabaseConstants.entriesTable,
-      where:
-          'vaultId = ? AND (syncUid IS NULL OR syncUid = ?) AND trashedAt IS NULL',
-      whereArgs: [vaultId, uid ?? ''],
+      where: 'vaultId = ? AND syncUid = ? AND trashedAt IS NULL',
+      whereArgs: [vaultId, uid],
     );
   }
 
@@ -359,7 +348,7 @@ class DatabaseService {
       {int? expectedRevision}) {
     return db.transaction((txn) async {
       const scope =
-          'id = ? AND vaultId = ? AND (syncUid IS NULL OR syncUid = ?) AND trashedAt IS NULL';
+          'id = ? AND vaultId = ? AND syncUid = ? AND trashedAt IS NULL';
       final args = [id, vault, uid ?? ''];
       final rows = await txn.query(_entries, where: scope, whereArgs: args);
       if (rows.isEmpty) return 0;
@@ -393,7 +382,7 @@ class DatabaseService {
     final cutoff =
         DateTime.now().subtract(trashRetention).millisecondsSinceEpoch;
     return (await _db).query(_entries,
-        where: 'vaultId = ? AND (syncUid IS NULL OR syncUid = ?) '
+        where: 'vaultId = ? AND syncUid = ? '
             'AND trashedAt ${expired ? '<=' : '>'} ?',
         whereArgs: [vault, uid, cutoff],
         orderBy: 'trashedAt DESC');
@@ -403,8 +392,7 @@ class DatabaseService {
     await (await _db).transaction((txn) async {
       final cutoff =
           DateTime.now().subtract(trashRetention).millisecondsSinceEpoch;
-      const scope =
-          'id = ? AND vaultId = ? AND (syncUid IS NULL OR syncUid = ?) AND trashedAt > ?';
+      const scope = 'id = ? AND vaultId = ? AND syncUid = ? AND trashedAt > ?';
       final args = [id, vault, uid, cutoff];
       final row = (await txn.query(_entries, where: scope, whereArgs: args))
           .firstOrNull;
@@ -423,7 +411,7 @@ class DatabaseService {
     final cutoff =
         DateTime.now().subtract(trashRetention).millisecondsSinceEpoch;
     await (await _db).delete(_entries,
-        where: 'id = ? AND vaultId = ? AND (syncUid IS NULL OR syncUid = ?) '
+        where: 'id = ? AND vaultId = ? AND syncUid = ? '
             'AND trashedAt <= ? AND (syncId IS NULL OR category = ?)',
         whereArgs: [id, vault, uid, cutoff, 'Documents']);
   }
