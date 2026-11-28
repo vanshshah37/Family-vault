@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../services/security_preferences_store.dart';
+import '../../widgets/vault_pin_input.dart';
 
 /// Phase 13 — lets the user confirm they still remember their PIN
 /// without ever revealing the stored PIN itself (which isn't even
@@ -61,7 +61,7 @@ class _VerifyPinScreenState extends State<VerifyPinScreen> {
     return Scaffold(
       appBar: AppBar(title: const Text('Verify PIN')),
       body: SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -73,27 +73,23 @@ class _VerifyPinScreenState extends State<VerifyPinScreen> {
                 style: Theme.of(context).textTheme.bodyMedium,
               ),
               const SizedBox(height: 24),
-              TextField(
+              VaultPinInput(
                 controller: _pinController,
-                obscureText: true,
-                keyboardType: TextInputType.number,
-                textAlign: TextAlign.center,
-                maxLength: 8,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                decoration: const InputDecoration(counterText: '', labelText: 'PIN'),
+                label: 'PIN',
                 onChanged: (_) {
                   if (_result != _VerifyResult.none) {
                     setState(() => _result = _VerifyResult.none);
                   }
                 },
-                onSubmitted: (_) => _handleVerify(),
+                onSubmitted: _handleVerify,
               ),
               const SizedBox(height: 16),
               if (_result == _VerifyResult.correct)
                 Row(
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
-                    Icon(Icons.check_circle_rounded, color: Colors.green.shade600),
+                    Icon(Icons.check_circle_rounded,
+                        color: Colors.green.shade600),
                     const SizedBox(width: 8),
                     Text(
                       'Correct PIN',
@@ -107,7 +103,8 @@ class _VerifyPinScreenState extends State<VerifyPinScreen> {
                   children: [
                     Icon(Icons.cancel_rounded, color: colorScheme.error),
                     const SizedBox(width: 8),
-                    Text('Incorrect PIN', style: TextStyle(color: colorScheme.error)),
+                    Text('Incorrect PIN',
+                        style: TextStyle(color: colorScheme.error)),
                   ],
                 ),
               const SizedBox(height: 16),

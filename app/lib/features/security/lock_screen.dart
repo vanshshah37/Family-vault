@@ -1,11 +1,11 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 
 import '../../services/auth_service.dart';
 import '../../services/security_preferences_store.dart';
 import '../../services/vault_lock_controller.dart';
 import '../../utils/biometric_support.dart';
+import '../../widgets/vault_pin_input.dart';
 
 /// Shown whenever `VaultLockController.state` is
 /// [VaultLockState.locked] — security has already been configured (see
@@ -29,6 +29,7 @@ class _LockScreenState extends State<LockScreen> {
   final _localAuth = LocalAuthentication();
 
   bool _isVerifying = false;
+  bool _isCheckingFingerprint = false;
   String? _errorMessage;
 
   @override
@@ -43,28 +44,48 @@ class _LockScreenState extends State<LockScreen> {
     super.dispose();
   }
 
-  Future<void> _tryBiometricUnlock() async {
-    final biometricsEnabled = await SecurityPreferencesStore.biometricsEnabled();
-    if (!biometricsEnabled || !mounted) return;
-
-    final available = await BiometricSupport.isAvailable();
-    if (!available || !mounted) return;
-
+  Future<void> _tryBiometricUnlock({bool showFeedback = false}) async {
+    if (!mounted || _isCheckingFingerprint || _isVerifying) return;
+    setState(() => _isCheckingFingerprint = true);
     try {
+      final enabled = await SecurityPreferencesStore.biometricsEnabled();
+      if (!mounted) return;
+      if (!enabled) {
+        if (showFeedback) {
+          setState(() => _errorMessage =
+              'Fingerprint unlock wasn’t enabled for Family Vault. Enter your PIN.');
+        }
+        return;
+      }
+      final available = await BiometricSupport.isAvailable();
+      if (!mounted) return;
+      if (!available) {
+        if (showFeedback) {
+          setState(() => _errorMessage =
+              'Fingerprint unlock is unavailable. Check that a fingerprint is enrolled on your phone.');
+        }
+        return;
+      }
       final didAuthenticate = await _localAuth
           .authenticate(
             localizedReason: 'Unlock Family Vault',
             options: const AuthenticationOptions(biometricOnly: true),
           )
           .timeout(const Duration(seconds: 30), onTimeout: () => false);
-      if (didAuthenticate && mounted) {
+      if (!mounted) return;
+      if (didAuthenticate) {
         VaultLockController.instance.unlock();
+      } else if (showFeedback) {
+        setState(() => _errorMessage =
+            'Fingerprint unlock did not complete. Try again or enter your PIN.');
       }
     } catch (_) {
-      // Any failure (no enrolled biometrics, hardware error, lockout,
-      // user cancel, platform quirk) — fall through to the PIN entry
-      // already shown below. Never surfaced as an error to the user;
-      // PIN entry is always the safety net.
+      if (mounted && showFeedback) {
+        setState(() => _errorMessage =
+            'Could not open fingerprint unlock. Try again or enter your PIN.');
+      }
+    } finally {
+      if (mounted) setState(() => _isCheckingFingerprint = false);
     }
   }
 
@@ -122,7 +143,7 @@ class _LockScreenState extends State<LockScreen> {
     return Scaffold(
       body: SafeArea(
         child: Center(
-          child: Padding(
+          child: SingleChildScrollView(
             padding: const EdgeInsets.all(24),
             child: Column(
               mainAxisSize: MainAxisSize.min,
@@ -133,26 +154,20 @@ class _LockScreenState extends State<LockScreen> {
                   color: Theme.of(context).colorScheme.primary,
                 ),
                 const SizedBox(height: 16),
-                Text('Vault Locked', style: Theme.of(context).textTheme.titleLarge),
+                Text('Vault Locked',
+                    style: Theme.of(context).textTheme.titleLarge),
                 const SizedBox(height: 24),
-                TextField(
+                VaultPinInput(
                   controller: _pinController,
-                  obscureText: true,
-                  keyboardType: TextInputType.number,
-                  textAlign: TextAlign.center,
-                  maxLength: 8,
-                  inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                  decoration: const InputDecoration(
-                    counterText: '',
-                    labelText: 'Enter PIN',
-                  ),
-                  onSubmitted: (_) => _handlePinSubmit(),
+                  label: 'Enter PIN',
+                  onSubmitted: _handlePinSubmit,
                 ),
                 if (_errorMessage != null) ...[
                   const SizedBox(height: 8),
                   Text(
                     _errorMessage!,
-                    style: TextStyle(color: Theme.of(context).colorScheme.error),
+                    style:
+                        TextStyle(color: Theme.of(context).colorScheme.error),
                   ),
                 ],
                 const SizedBox(height: 16),
@@ -171,7 +186,9 @@ class _LockScreenState extends State<LockScreen> {
                 ),
                 const SizedBox(height: 8),
                 TextButton.icon(
-                  onPressed: _tryBiometricUnlock,
+                  onPressed: _isCheckingFingerprint
+                      ? null
+                      : () => _tryBiometricUnlock(showFeedback: true),
                   icon: const Icon(Icons.fingerprint_rounded),
                   label: const Text('Use Fingerprint'),
                 ),

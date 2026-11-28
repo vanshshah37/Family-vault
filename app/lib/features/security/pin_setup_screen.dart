@@ -1,9 +1,9 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 
 import '../../services/security_preferences_store.dart';
 import '../../services/vault_lock_controller.dart';
 import '../../utils/biometric_support.dart';
+import '../../widgets/vault_pin_input.dart';
 
 /// Which of the two Phase 13 uses this screen is serving.
 enum PinSetupMode { firstTime, change }
@@ -33,8 +33,9 @@ class PinSetupScreen extends StatefulWidget {
 }
 
 class _PinSetupScreenState extends State<PinSetupScreen> {
-  late _Step _step =
-      widget.mode == PinSetupMode.change ? _Step.verifyCurrent : _Step.createPin;
+  late _Step _step = widget.mode == PinSetupMode.change
+      ? _Step.verifyCurrent
+      : _Step.createPin;
 
   final _pinController = TextEditingController();
   String? _firstEnteredPin;
@@ -155,7 +156,7 @@ class _PinSetupScreenState extends State<PinSetupScreen> {
         title: Text(_title),
       ),
       body: SafeArea(
-        child: Padding(
+        child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -168,15 +169,10 @@ class _PinSetupScreenState extends State<PinSetupScreen> {
                 ),
                 const SizedBox(height: 24),
               ],
-              TextField(
+              VaultPinInput(
                 controller: _pinController,
-                obscureText: true,
-                keyboardType: TextInputType.number,
-                textAlign: TextAlign.center,
-                maxLength: 8,
-                inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-                decoration: const InputDecoration(counterText: '', labelText: 'PIN'),
-                onSubmitted: (_) => _handleContinue(),
+                label: 'PIN',
+                onSubmitted: _handleContinue,
               ),
               if (_errorMessage != null) ...[
                 const SizedBox(height: 8),
@@ -190,7 +186,8 @@ class _PinSetupScreenState extends State<PinSetupScreen> {
                 SwitchListTile(
                   title: const Text('Enable Fingerprint Unlock'),
                   value: _enableBiometrics,
-                  onChanged: (value) => setState(() => _enableBiometrics = value),
+                  onChanged: (value) =>
+                      setState(() => _enableBiometrics = value),
                 ),
               ],
               const SizedBox(height: 24),
