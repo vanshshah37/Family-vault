@@ -2,6 +2,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../../core/constants/categories.dart';
+import '../../utils/member_display_name.dart';
 import '../../widgets/category_card.dart';
 import 'owner_selection_screen.dart';
 import 'dynamic_entry_screen.dart';
@@ -45,9 +46,9 @@ class CategorySelectionScreen extends StatelessWidget {
                           )
                         : DynamicEntryScreen(
                             category: category.label,
-                            owner: FirebaseAuth
-                                    .instance.currentUser?.displayName ??
-                                'Me',
+                            owner: memberDisplayName(
+                              FirebaseAuth.instance.currentUser?.displayName,
+                            ),
                             vaultId: vaultId,
                           ),
                   ),

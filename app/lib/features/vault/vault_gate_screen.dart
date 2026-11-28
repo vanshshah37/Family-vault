@@ -27,10 +27,12 @@ class VaultGateScreen extends StatefulWidget {
     super.key,
     required this.uid,
     required this.displayName,
+    this.showSelection = false,
   });
 
   final String uid;
   final String displayName;
+  final bool showSelection;
 
   @override
   State<VaultGateScreen> createState() => _VaultGateScreenState();
@@ -62,12 +64,11 @@ class _VaultGateScreenState extends State<VaultGateScreen> {
     unawaited(_saveUserProfileBestEffort());
 
     try {
-      final memberships =
-          await _vaultRepository.loadMemberships(widget.uid);
+      final memberships = await _vaultRepository.loadMemberships(widget.uid);
 
       if (!mounted) return;
 
-      if (memberships.length == 1) {
+      if (memberships.length == 1 && !widget.showSelection) {
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(
             builder: (_) => HomeScreen(
@@ -78,7 +79,7 @@ class _VaultGateScreenState extends State<VaultGateScreen> {
         return;
       }
 
-      if (memberships.length >= 2) {
+      if (memberships.isNotEmpty) {
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(
             builder: (_) => VaultSelectionScreen(
@@ -106,8 +107,7 @@ class _VaultGateScreenState extends State<VaultGateScreen> {
 
       setState(() {
         _isLoading = false;
-        _errorMessage =
-            'Couldn\'t load your vault memberships.\n\n$error';
+        _errorMessage = 'Couldn\'t load your vault memberships.\n\n$error';
       });
     }
   }

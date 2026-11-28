@@ -8,6 +8,7 @@ import '../models/entry.dart';
 import '../services/entry_sync_service.dart';
 import '../services/local_attachment_store.dart';
 import '../utils/credential_fields.dart';
+import '../utils/member_display_name.dart';
 
 /// Persistence boundary for local Entries.
 ///
@@ -157,7 +158,7 @@ class EntryRepository {
   }
 
   String _currentUserDisplayName() {
-    return FirebaseAuth.instance.currentUser?.displayName ?? 'Unknown';
+    return memberDisplayName(FirebaseAuth.instance.currentUser?.displayName);
   }
 
   Map<String, String> _safeDecodeData(String data) {

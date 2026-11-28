@@ -1,3 +1,5 @@
+import '../utils/member_display_name.dart';
+
 /// Minimal profile mirror of a Firebase Auth user, stored at
 /// `users/{uid}`.
 ///
@@ -24,7 +26,7 @@ class UserProfile {
   }) {
     return UserProfile(
       uid: uid,
-      displayName: displayName ?? 'Family Member',
+      displayName: memberDisplayName(displayName),
       email: email ?? '',
       photoUrl: photoUrl,
       createdAt: DateTime.now().toIso8601String(),

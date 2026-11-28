@@ -2,10 +2,9 @@ import 'package:flutter/material.dart';
 
 import '../../features/home/home_screen.dart';
 import '../../repositories/vault_repository.dart';
+import 'join_vault_screen.dart';
 
-/// Shown whenever the signed-in user belongs to 2+ vaults — every app
-/// launch, with no "last selected vault" persistence (final design item
-/// 6, deliberately kept out of Phase 11 scope).
+/// Shown for multiple memberships or when switching vaults from Settings.
 class VaultSelectionScreen extends StatelessWidget {
   const VaultSelectionScreen({super.key, required this.memberships});
 
@@ -26,8 +25,19 @@ class VaultSelectionScreen extends StatelessWidget {
       body: SafeArea(
         child: ListView.builder(
           padding: const EdgeInsets.all(16),
-          itemCount: memberships.length,
+          itemCount: memberships.length + 1,
           itemBuilder: (context, index) {
+            if (index == memberships.length) {
+              return Card(
+                child: ListTile(
+                  leading: const Icon(Icons.group_add_outlined),
+                  title: const Text('Join another vault'),
+                  onTap: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute(builder: (_) => const JoinVaultScreen()),
+                  ),
+                ),
+              );
+            }
             final membership = memberships[index];
             return Card(
               margin: const EdgeInsets.only(bottom: 12),

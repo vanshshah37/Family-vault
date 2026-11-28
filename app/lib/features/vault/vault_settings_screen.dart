@@ -12,6 +12,7 @@ import '../../navigation/app_router.dart';
 import '../../repositories/vault_repository.dart';
 import '../../services/auth_service.dart';
 import '../../services/vault_lock_controller.dart';
+import 'join_vault_screen.dart';
 import 'vault_gate_screen.dart';
 
 /// Single vault-management surface reached via the one approved
@@ -174,6 +175,7 @@ class _VaultSettingsScreenState extends State<VaultSettingsScreen> {
         builder: (_) => VaultGateScreen(
           uid: user.uid,
           displayName: user.displayName ?? 'Family Member',
+          showSelection: true,
         ),
       ),
       (route) => false,
@@ -387,10 +389,20 @@ class _VaultSettingsScreenState extends State<VaultSettingsScreen> {
               child: ListTile(
                 leading: const Icon(Icons.swap_horiz_rounded),
                 title: const Text('Switch Vault'),
-                subtitle:
-                    const Text('Create, join, or select a different vault'),
+                subtitle: const Text('Choose a vault you already belong to'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: _handleSwitchVault,
+              ),
+            ),
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.group_add_outlined),
+                title: const Text('Join another vault'),
+                subtitle: const Text('Send a request using its Vault ID'),
+                trailing: const Icon(Icons.chevron_right_rounded),
+                onTap: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(builder: (_) => const JoinVaultScreen()),
+                ),
               ),
             ),
             const SizedBox(height: 24),

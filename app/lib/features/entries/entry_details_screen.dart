@@ -230,9 +230,11 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
             if (_entry.category != 'Documents' &&
                 _entry.syncId == null &&
                 _entry.id != null)
-              TextButton(
-                onPressed: _shareLocalEntry,
-                child: const Text('Share this entry with the vault'),
+              ListTile(
+                title: const Text('Only on this device'),
+                subtitle: const Text('Share this entry with the vault'),
+                trailing: const Icon(Icons.cloud_upload_outlined),
+                onTap: _shareLocalEntry,
               ),
             const SizedBox(height: 16),
             Row(

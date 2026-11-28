@@ -2,6 +2,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
 import '../../repositories/vault_repository.dart';
+import '../../utils/member_display_name.dart';
 import '../../utils/vault_id_generator.dart';
 
 /// Join-existing-vault flow (Phase 11 design items 33-38, revised
@@ -85,7 +86,7 @@ class _JoinVaultScreenState extends State<JoinVaultScreen> {
       await _vaultRepository.submitJoinRequest(
         vaultId: vaultId,
         uid: user.uid,
-        displayName: user.displayName ?? 'Family Member',
+        displayName: memberDisplayName(user.displayName),
       );
 
       if (!mounted) return;
@@ -100,7 +101,8 @@ class _JoinVaultScreenState extends State<JoinVaultScreen> {
         _errorMessage = switch (error.code) {
           'permission-denied' =>
             "Firestore denied the join request. Check the deployed vault rules.",
-          'unavailable' || 'deadline-exceeded' =>
+          'unavailable' ||
+          'deadline-exceeded' =>
             "Couldn't reach Firestore. Please try again.",
           _ => "Couldn't send the join request (${error.code}).",
         };
