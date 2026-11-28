@@ -29,7 +29,13 @@ class EntrySyncService with WidgetsBindingObserver {
   static final changes = ValueNotifier<String?>(null);
   static final localChanges = ValueNotifier<Object?>(null);
   final _db = DatabaseService.instance;
-  Timer? _timer;
+  Timer? _retry;
+  StreamSubscription<QuerySnapshot<Map<String, dynamic>>>? _subscription;
+  Future<void> _incoming = Future.value();
+  int _watchEpoch = 0;
+  bool _startingWatch = false;
+  bool _serverReady = false;
+  bool _hasConflict = false;
   bool _running = false;
   bool _closed = false;
   Timer? _debounce;
@@ -42,12 +48,42 @@ class EntrySyncService with WidgetsBindingObserver {
     VaultLockController.instance.state.addListener(_onLockChanged);
     WidgetsBinding.instance.addObserver(this);
     localChanges.addListener(_onLocalChanged);
-    _timer =
-        Timer.periodic(const Duration(seconds: 15), (_) => unawaited(sync()));
     unawaited(sync());
   }
 
-  void _onLockChanged() => unawaited(sync());
+  void _onLockChanged() {
+    if (_active) {
+      unawaited(sync());
+    } else {
+      _stopWatch();
+      _retry?.cancel();
+      _debounce?.cancel();
+    }
+  }
+
+  void _stopWatch() {
+    _watchEpoch++;
+    _startingWatch = false;
+    _serverReady = false;
+    unawaited(_subscription?.cancel());
+    _subscription = null;
+  }
+
+  void _scheduleRetry() {
+    if (!_active || _retry?.isActive == true) return;
+    _retry = Timer(const Duration(seconds: 30), () => unawaited(sync()));
+  }
+
+  Future<void> syncNow() async {
+    if (!_active) return;
+    _stopWatch();
+    await sync();
+    try {
+      if (_active) await _ensureWatch();
+    } catch (error) {
+      await _reportFailure(error);
+    }
+  }
 
   void _onLocalChanged() {
     if (!_active || localChanges.value != vaultId) return;
@@ -68,7 +104,8 @@ class EntrySyncService with WidgetsBindingObserver {
 
   void dispose() {
     _closed = true;
-    _timer?.cancel();
+    _retry?.cancel();
+    _stopWatch();
     _debounce?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     localChanges.removeListener(_onLocalChanged);
@@ -87,6 +124,7 @@ class EntrySyncService with WidgetsBindingObserver {
       final firestore = FirebaseFirestore.instance;
       final vault = firestore.collection('vaults').doc(vaultId);
       final records = vault.collection('entries');
+      await _ensureWatch();
       final pending = await _db.pending(uid, vaultId);
       if (!_active) return;
       if (pending.isNotEmpty) _setStatus(EntrySyncStatus.syncing);
@@ -122,6 +160,7 @@ class EntrySyncService with WidgetsBindingObserver {
             'operationId': operationId,
             'updatedByUid': uid,
             'deleted': payload == null,
+            'changedAt': FieldValue.serverTimestamp(),
             if (decoded != null) 'entry': decoded,
           });
           return true;
@@ -132,100 +171,184 @@ class EntrySyncService with WidgetsBindingObserver {
           conflicts.add(id);
         }
       }
-      if (!_active) return;
-      final snapshot =
-          await records.get(const GetOptions(source: Source.server));
-      var changed = false;
-      bool? canRemoveLegacyDocuments;
-      for (final document in snapshot.docs) {
-        if (!_active) return;
-        final record = document.data();
-        final raw = record['entry'];
-        if (raw is Map && raw['category'] == 'Documents') {
-          canRemoveLegacyDocuments ??=
-              (await vault.get(const GetOptions(source: Source.server)))
-                      .data()?['ownerUid'] ==
-                  uid;
-          if (canRemoveLegacyDocuments && _active) {
-            await firestore.runTransaction((txn) async {
-              final legacy = (await txn.get(document.reference)).data();
-              final entry = legacy?['entry'];
-              if (!_active ||
-                  entry is! Map ||
-                  entry['category'] != 'Documents') {
-                return;
-              }
-              txn.set(document.reference, {
-                'revision': (legacy!['revision'] as int) + 1,
-                'operationId': 'phase15-local-documents',
-                'updatedByUid': uid,
-                'deleted': true,
-              });
-            });
-          }
-          continue;
-        }
-        final payload = record['deleted'] == true || raw is! Map
-            ? null
-            : <String, Object?>{
-                for (final key in [
-                  'category',
-                  'owner',
-                  'createdAt',
-                  'updatedAt'
-                ])
-                  key: raw[key],
-                'data': jsonEncode(raw['data']),
-              };
-        changed = await _db.applyRemote(
-              uid,
-              vaultId,
-              document.id,
-              record['revision'] as int,
-              payload,
-            ) ||
-            changed;
-      }
-      if (!_active) return;
-      if (changed) {
-        changes.value = null;
-        changes.value = vaultId;
-      }
-      final remaining = await _db.pending(uid, vaultId);
-      _setStatus(conflicts.isNotEmpty
-          ? EntrySyncStatus.conflict
-          : remaining.isEmpty
-              ? EntrySyncStatus.synced
-              : EntrySyncStatus.pending);
-    } on FirebaseException catch (error) {
-      if (error.code == 'permission-denied' && _active) {
-        final firestore = FirebaseFirestore.instance;
-        final vault = firestore.collection('vaults').doc(vaultId);
-        try {
-          final membership = await vault
-              .collection('members')
-              .doc(uid)
-              .get(const GetOptions(source: Source.server));
-          if (!membership.exists) {
-            await VaultRepository().forgetVerifiedVaults(uid);
-            _setStatus(EntrySyncStatus.revoked);
-            return;
-          }
-        } on FirebaseException catch (membershipError) {
-          if (membershipError.code == 'permission-denied') {
-            await VaultRepository().forgetVerifiedVaults(uid);
-            _setStatus(EntrySyncStatus.revoked);
-            return;
-          }
-        }
-      }
-      _setStatus(error.code == 'permission-denied'
-          ? EntrySyncStatus.denied
-          : EntrySyncStatus.unavailable);
-    } catch (_) {
-      _setStatus(EntrySyncStatus.unavailable);
+      _hasConflict = conflicts.isNotEmpty;
+      await _refreshStatus();
+    } catch (error) {
+      await _reportFailure(error);
     } finally {
       _running = false;
+    }
+  }
+
+  Future<void> _refreshStatus() async {
+    if (!_active) return;
+    final remaining = await _db.pending(uid, vaultId);
+    if (!_active) return;
+    _setStatus(_hasConflict
+        ? EntrySyncStatus.conflict
+        : remaining.isNotEmpty
+            ? EntrySyncStatus.pending
+            : _serverReady
+                ? EntrySyncStatus.synced
+                : EntrySyncStatus.unavailable);
+    if (remaining.isNotEmpty && !_hasConflict) _scheduleRetry();
+  }
+
+  Future<void> _ensureWatch() async {
+    if (!_active || _subscription != null || _startingWatch) return;
+    _startingWatch = true;
+    final epoch = _watchEpoch;
+    bool current() => _active && _watchEpoch == epoch;
+    try {
+      final checkpoint = await _db.syncCheckpoint(uid, vaultId);
+      if (!current()) return;
+      final records = FirebaseFirestore.instance
+          .collection('vaults')
+          .doc(vaultId)
+          .collection('entries');
+      final lower = checkpoint == null
+          ? null
+          : Timestamp(checkpoint.seconds, checkpoint.nanoseconds);
+      final query = lower == null
+          ? records
+          : records.where('changedAt', isGreaterThanOrEqualTo: lower);
+      var needsFullSnapshot = true;
+      _subscription = query.snapshots(includeMetadataChanges: true).listen(
+        (snapshot) {
+          _incoming = _incoming.then((_) async {
+            if (!current()) return;
+            if (snapshot.metadata.isFromCache ||
+                snapshot.metadata.hasPendingWrites) {
+              needsFullSnapshot = true;
+              if (snapshot.metadata.isFromCache) _serverReady = false;
+              return;
+            }
+            final firstServerSnapshot = needsFullSnapshot;
+            needsFullSnapshot = false;
+            final documents = firstServerSnapshot
+                ? snapshot.docs
+                : snapshot.docChanges
+                    .where(
+                        (change) => change.type != DocumentChangeType.removed)
+                    .map((change) => change.doc);
+            await _applyIncoming(documents, current);
+            if (!current()) return;
+            _serverReady = true;
+            await _refreshStatus();
+            if (firstServerSnapshot) unawaited(sync());
+          }).catchError((Object error) async {
+            if (!current()) return;
+            _stopWatch();
+            await _reportFailure(error);
+          });
+        },
+        onError: (Object error) {
+          if (!current()) return;
+          _stopWatch();
+          unawaited(_reportFailure(error));
+        },
+      );
+    } finally {
+      if (_watchEpoch == epoch) _startingWatch = false;
+    }
+  }
+
+  Future<void> _applyIncoming(
+      Iterable<DocumentSnapshot<Map<String, dynamic>>> documents,
+      bool Function() current) async {
+    final firestore = FirebaseFirestore.instance;
+    final vault = firestore.collection('vaults').doc(vaultId);
+    var changed = false;
+    bool? canRemoveLegacyDocuments;
+    Timestamp? latest;
+    for (final document in documents) {
+      if (!current()) return;
+      final record = document.data()!;
+      final timestamp = record['changedAt'];
+      if (timestamp is Timestamp &&
+          (latest == null || timestamp.compareTo(latest) > 0)) {
+        latest = timestamp;
+      }
+      final raw = record['entry'];
+      if (raw is Map && raw['category'] == 'Documents') {
+        canRemoveLegacyDocuments ??=
+            (await vault.get(const GetOptions(source: Source.server)))
+                    .data()?['ownerUid'] ==
+                uid;
+        if (canRemoveLegacyDocuments && current()) {
+          await firestore.runTransaction((txn) async {
+            final legacy = (await txn.get(document.reference)).data();
+            final entry = legacy?['entry'];
+            if (!current() ||
+                entry is! Map ||
+                entry['category'] != 'Documents') {
+              return;
+            }
+            txn.set(document.reference, {
+              'revision': (legacy!['revision'] as int) + 1,
+              'operationId': 'phase15-local-documents',
+              'updatedByUid': uid,
+              'deleted': true,
+              'changedAt': FieldValue.serverTimestamp(),
+            });
+          });
+        }
+        continue;
+      }
+      final payload = record['deleted'] == true || raw is! Map
+          ? null
+          : <String, Object?>{
+              for (final key in ['category', 'owner', 'createdAt', 'updatedAt'])
+                key: raw[key],
+              'data': jsonEncode(raw['data']),
+            };
+      changed = await _db.applyRemote(
+            uid,
+            vaultId,
+            document.id,
+            record['revision'] as int,
+            payload,
+          ) ||
+          changed;
+    }
+    if (!current()) return;
+    await _db.saveSyncCheckpoint(
+        uid, vaultId, latest?.seconds ?? 0, latest?.nanoseconds ?? 0);
+    if (!current()) return;
+    if (changed) {
+      changes.value = null;
+      changes.value = vaultId;
+    }
+  }
+
+  Future<void> _reportFailure(Object error) async {
+    if (!_active) return;
+    if (error is FirebaseException && error.code == 'permission-denied') {
+      final firestore = FirebaseFirestore.instance;
+      final vault = firestore.collection('vaults').doc(vaultId);
+      try {
+        final membership = await vault
+            .collection('members')
+            .doc(uid)
+            .get(const GetOptions(source: Source.server));
+        if (!membership.exists) {
+          await VaultRepository().forgetVerifiedVaults(uid);
+          _setStatus(EntrySyncStatus.revoked);
+          return;
+        }
+      } on FirebaseException catch (membershipError) {
+        if (membershipError.code == 'permission-denied') {
+          await VaultRepository().forgetVerifiedVaults(uid);
+          _setStatus(EntrySyncStatus.revoked);
+          return;
+        }
+      }
+    }
+    _setStatus(error is FirebaseException && error.code == 'permission-denied'
+        ? EntrySyncStatus.denied
+        : EntrySyncStatus.unavailable);
+    if (error is! FirebaseException || error.code != 'permission-denied') {
+      _scheduleRetry();
     }
   }
 }

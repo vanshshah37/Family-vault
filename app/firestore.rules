@@ -69,7 +69,8 @@ service cloud.firestore {
             record.operationId is string &&
             record.updatedByUid == request.auth.uid &&
             record.deleted is bool &&
-            record.keys().hasOnly(['revision', 'operationId', 'updatedByUid', 'deleted', 'entry']) &&
+            record.changedAt == request.time &&
+            record.keys().hasOnly(['revision', 'operationId', 'updatedByUid', 'deleted', 'entry', 'changedAt']) &&
             ((record.deleted && !('entry' in record)) ||
               (!record.deleted && record.entry is map &&
                 record.entry.keys().hasOnly(['category', 'owner', 'createdAt', 'updatedAt', 'data']) &&
@@ -85,7 +86,8 @@ service cloud.firestore {
           !resource.data.deleted && request.resource.data.revision == resource.data.revision + 1 &&
           (resource.data.entry.category != 'Documents' ||
             (isVaultOwner() && request.resource.data.deleted));
-        allow delete: if isVaultOwner();
+        allow delete: if isVaultOwner() &&
+          get(/databases/$(database)/documents/vaults/$(vaultId)).data.get('deleting', false) == true;
       }
 
       match /members/{memberUid} {

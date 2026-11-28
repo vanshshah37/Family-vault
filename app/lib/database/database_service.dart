@@ -54,6 +54,7 @@ class DatabaseService {
         ''');
         await _createSyncSchema(db);
         await _addSyncOwnership(db);
+        await _createSyncCheckpoints(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -66,8 +67,49 @@ class DatabaseService {
           await _createSyncSchema(db);
         }
         if (oldVersion < 4) await _addSyncOwnership(db);
+        if (oldVersion < 5) await _createSyncCheckpoints(db);
       },
     );
+  }
+
+  Future<void> _createSyncCheckpoints(Database db) => db.execute('''
+    CREATE TABLE entry_sync_checkpoints (
+      accountUid TEXT NOT NULL,
+      vaultId TEXT NOT NULL,
+      seconds INTEGER NOT NULL,
+      nanoseconds INTEGER NOT NULL,
+      PRIMARY KEY (accountUid, vaultId)
+    )
+  ''');
+
+  Future<({int seconds, int nanoseconds})?> syncCheckpoint(
+      String uid, String vault) async {
+    final rows = await (await _db).query(
+      'entry_sync_checkpoints',
+      where: 'accountUid = ? AND vaultId = ?',
+      whereArgs: [uid, vault],
+    );
+    final row = rows.firstOrNull;
+    if (row == null) return null;
+    return (
+      seconds: row['seconds'] as int,
+      nanoseconds: row['nanoseconds'] as int
+    );
+  }
+
+  Future<void> saveSyncCheckpoint(
+      String uid, String vault, int seconds, int nanoseconds) async {
+    await (await _db).transaction((txn) async {
+      await txn.rawInsert('''
+        INSERT OR IGNORE INTO entry_sync_checkpoints
+          (accountUid, vaultId, seconds, nanoseconds) VALUES (?, ?, ?, ?)
+      ''', [uid, vault, seconds, nanoseconds]);
+      await txn.rawUpdate('''
+        UPDATE entry_sync_checkpoints SET seconds = ?, nanoseconds = ?
+        WHERE accountUid = ? AND vaultId = ?
+          AND (seconds < ? OR (seconds = ? AND nanoseconds < ?))
+      ''', [seconds, nanoseconds, uid, vault, seconds, seconds, nanoseconds]);
+    });
   }
 
   Future<void> _addSyncOwnership(Database db) async {

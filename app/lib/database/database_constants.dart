@@ -10,7 +10,7 @@ class DatabaseConstants {
   DatabaseConstants._();
 
   static const String databaseName = 'family_vault.db';
-  static const int databaseVersion = 4;
+  static const int databaseVersion = 5;
 
   static const String entriesTable = 'entries';
 

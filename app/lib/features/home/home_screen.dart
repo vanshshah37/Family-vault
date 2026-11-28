@@ -226,20 +226,25 @@ class _HomeScreenState extends State<HomeScreen> {
             if (_sync case final sync?)
               ValueListenableBuilder<EntrySyncStatus>(
                 valueListenable: sync.status,
-                builder: (_, value, __) => TextButton(
-                  onPressed: sync.sync,
-                  child: Text(switch (value) {
-                    EntrySyncStatus.pending => 'Pending sync',
-                    EntrySyncStatus.syncing => 'Syncing…',
-                    EntrySyncStatus.synced => 'Synced',
-                    EntrySyncStatus.conflict =>
-                      'Sync conflict. Local changes kept.',
-                    EntrySyncStatus.unavailable =>
-                      'Sync unavailable. Saved on this device.',
-                    EntrySyncStatus.revoked => 'Vault access unavailable.',
-                    EntrySyncStatus.denied =>
-                      'Firestore denied sync. Check the deployed rules. Saved on this device.',
-                  }),
+                builder: (_, value, __) => Wrap(
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  spacing: 8,
+                  children: [
+                    Text(switch (value) {
+                      EntrySyncStatus.pending => 'Pending sync',
+                      EntrySyncStatus.syncing => 'Syncing…',
+                      EntrySyncStatus.synced => 'Synced',
+                      EntrySyncStatus.conflict =>
+                        'Sync conflict. Local changes kept.',
+                      EntrySyncStatus.unavailable =>
+                        'Sync unavailable. Saved on this device.',
+                      EntrySyncStatus.revoked => 'Vault access unavailable.',
+                      EntrySyncStatus.denied =>
+                        'Firestore denied sync. Check the deployed rules. Saved on this device.',
+                    }),
+                    TextButton(
+                        onPressed: sync.syncNow, child: const Text('Sync Now')),
+                  ],
                 ),
               ),
             const SizedBox(height: 24),
