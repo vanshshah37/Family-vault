@@ -55,6 +55,7 @@ class DatabaseService {
         await _createSyncSchema(db);
         await _addSyncOwnership(db);
         await _createSyncCheckpoints(db);
+        await _createTrashSchema(db);
       },
       onUpgrade: (db, oldVersion, newVersion) async {
         if (oldVersion < 2) {
@@ -68,9 +69,21 @@ class DatabaseService {
         }
         if (oldVersion < 4) await _addSyncOwnership(db);
         if (oldVersion < 5) await _createSyncCheckpoints(db);
+        if (oldVersion < 6) await _createTrashSchema(db);
       },
     );
   }
+
+  Future<void> _createTrashSchema(Database db) async {
+    await db.execute('ALTER TABLE entries ADD COLUMN trashedAt INTEGER');
+    await db.execute(
+      'ALTER TABLE entry_sync_outbox ADD COLUMN trash INTEGER NOT NULL DEFAULT 0',
+    );
+    await db.execute(
+        'CREATE INDEX entry_trash_by_vault ON entries (vaultId, trashedAt)');
+  }
+
+  static const trashRetention = Duration(days: 30);
 
   Future<void> _createSyncCheckpoints(Database db) => db.execute('''
     CREATE TABLE entry_sync_checkpoints (
@@ -136,8 +149,9 @@ class DatabaseService {
     String vault,
     String syncId,
     int revision,
-    Map<String, Object?>? row,
-  ) async {
+    Map<String, Object?>? row, {
+    bool trash = false,
+  }) async {
     String? payload;
     if (row != null) {
       final data =
@@ -156,6 +170,7 @@ class DatabaseService {
       'syncId': syncId,
       'baseRevision': revision,
       'payload': payload,
+      'trash': trash ? 1 : 0,
     });
   }
 
@@ -171,7 +186,8 @@ class DatabaseService {
   }
 
   Future<bool> applyRemote(String uid, String vault, String syncId,
-      int revision, Map<String, Object?>? payload) async {
+      int revision, Map<String, Object?>? payload,
+      {int? trashedAt}) async {
     return (await _db).transaction((txn) async {
       const scope = 'syncUid = ? AND vaultId = ? AND syncId = ?';
       final args = [uid, vault, syncId];
@@ -187,7 +203,16 @@ class DatabaseService {
           await txn.query(_entries, where: scope, whereArgs: args, limit: 1);
       final old = rows.firstOrNull;
       if (old?['category'] == 'Documents') return false;
-      if (old != null && (old['revision'] as int) >= revision) return false;
+      if (old != null) {
+        final oldRevision = old['revision'] as int;
+        if (oldRevision > revision) return false;
+        if (oldRevision == revision) {
+          if (trashedAt == null || old['trashedAt'] == trashedAt) return false;
+          return await txn.update(_entries, {'trashedAt': trashedAt},
+                  where: scope, whereArgs: args) >
+              0;
+        }
+      }
       if (payload == null) {
         return await txn.delete(_entries, where: scope, whereArgs: args) > 0;
       }
@@ -207,7 +232,8 @@ class DatabaseService {
         'syncUid': uid,
         'vaultId': vault,
         'syncId': syncId,
-        'revision': revision
+        'revision': revision,
+        'trashedAt': trashedAt
       };
       if (old == null) {
         await txn.insert(_entries, values);
@@ -220,7 +246,8 @@ class DatabaseService {
 
   Future<void> shareEntry(int id, String vault, String uid) async {
     await (await _db).transaction((txn) async {
-      const scope = 'id = ? AND vaultId = ? AND syncId IS NULL';
+      const scope =
+          'id = ? AND vaultId = ? AND syncId IS NULL AND trashedAt IS NULL';
       final rows =
           await txn.query(_entries, where: scope, whereArgs: [id, vault]);
       if (rows.isEmpty || rows.single['category'] == 'Documents') {
@@ -307,7 +334,8 @@ class DatabaseService {
     final db = await _db;
     return db.query(
       DatabaseConstants.entriesTable,
-      where: 'vaultId = ? AND (syncUid IS NULL OR syncUid = ?)',
+      where:
+          'vaultId = ? AND (syncUid IS NULL OR syncUid = ?) AND trashedAt IS NULL',
       whereArgs: [vaultId, uid ?? ''],
     );
   }
@@ -320,8 +348,7 @@ class DatabaseService {
         expectedRevision: expectedRevision);
   }
 
-  /// Permanently deletes the row with the given [id] only when it belongs
-  /// to [vaultId].
+  /// Moves the entry to the Recycle Bin.
   Future<int> deleteEntry(int id, String vaultId, {String? uid}) async {
     final db = await _db;
     return _mutate(db, id, vaultId, uid, null);
@@ -332,7 +359,7 @@ class DatabaseService {
       {int? expectedRevision}) {
     return db.transaction((txn) async {
       const scope =
-          'id = ? AND vaultId = ? AND (syncUid IS NULL OR syncUid = ?)';
+          'id = ? AND vaultId = ? AND (syncUid IS NULL OR syncUid = ?) AND trashedAt IS NULL';
       final args = [id, vault, uid ?? ''];
       final rows = await txn.query(_entries, where: scope, whereArgs: args);
       if (rows.isEmpty) return 0;
@@ -343,13 +370,61 @@ class DatabaseService {
         throw StateError('The entry changed. Reopen it before editing.');
       }
       if (syncId != null && row['category'] != 'Documents') {
-        await _queue(txn, uid!, vault, syncId, revision, values);
+        await _queue(txn, uid!, vault, syncId, revision, values ?? row,
+            trash: values == null);
       }
       if (values == null) {
-        return txn.delete(_entries, where: scope, whereArgs: args);
+        return txn.update(
+            _entries,
+            {
+              'trashedAt': DateTime.now().millisecondsSinceEpoch,
+              'revision': revision + 1,
+            },
+            where: scope,
+            whereArgs: args);
       }
       return txn.update(_entries, {...values, 'revision': revision + 1},
           where: scope, whereArgs: args);
     });
+  }
+
+  Future<List<Map<String, Object?>>> queryTrash(String vault, String uid,
+      {required bool expired}) async {
+    final cutoff =
+        DateTime.now().subtract(trashRetention).millisecondsSinceEpoch;
+    return (await _db).query(_entries,
+        where: 'vaultId = ? AND (syncUid IS NULL OR syncUid = ?) '
+            'AND trashedAt ${expired ? '<=' : '>'} ?',
+        whereArgs: [vault, uid, cutoff],
+        orderBy: 'trashedAt DESC');
+  }
+
+  Future<void> restoreEntry(int id, String vault, String uid) async {
+    await (await _db).transaction((txn) async {
+      final cutoff =
+          DateTime.now().subtract(trashRetention).millisecondsSinceEpoch;
+      const scope =
+          'id = ? AND vaultId = ? AND (syncUid IS NULL OR syncUid = ?) AND trashedAt > ?';
+      final args = [id, vault, uid, cutoff];
+      final row = (await txn.query(_entries, where: scope, whereArgs: args))
+          .firstOrNull;
+      if (row == null) throw StateError('This entry is no longer recoverable.');
+      final revision = row['revision'] as int;
+      final syncId = row['syncId'] as String?;
+      if (syncId != null && row['category'] != 'Documents') {
+        await _queue(txn, uid, vault, syncId, revision, row);
+      }
+      await txn.update(_entries, {'trashedAt': null, 'revision': revision + 1},
+          where: scope, whereArgs: args);
+    });
+  }
+
+  Future<void> purgeExpiredLocalEntry(int id, String vault, String uid) async {
+    final cutoff =
+        DateTime.now().subtract(trashRetention).millisecondsSinceEpoch;
+    await (await _db).delete(_entries,
+        where: 'id = ? AND vaultId = ? AND (syncUid IS NULL OR syncUid = ?) '
+            'AND trashedAt <= ? AND (syncId IS NULL OR category = ?)',
+        whereArgs: [id, vault, uid, cutoff, 'Documents']);
   }
 }

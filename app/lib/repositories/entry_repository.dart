@@ -104,6 +104,46 @@ class EntryRepository {
     EntrySyncService.notifyLocalChange(vaultId);
   }
 
+  Future<List<({Entry entry, DateTime trashedAt})>> loadTrash() async {
+    final uid = _uid;
+    if (uid == null) return [];
+    final rows =
+        await _databaseService.queryTrash(vaultId, uid, expired: false);
+    return [
+      for (final row in rows)
+        (
+          entry: Entry.fromMap(row),
+          trashedAt:
+              DateTime.fromMillisecondsSinceEpoch(row['trashedAt'] as int)
+        ),
+    ];
+  }
+
+  Future<void> restoreEntry(int id) async {
+    final uid = _uid;
+    if (uid == null) throw StateError('Sign in to restore an entry.');
+    await _databaseService.restoreEntry(id, vaultId, uid);
+    EntrySyncService.notifyLocalChange(vaultId);
+    EntrySyncService.notifyEntriesChanged(vaultId);
+  }
+
+  Future<void> purgeExpiredLocalTrash() async {
+    final uid = _uid;
+    if (uid == null) return;
+    final expired =
+        await _databaseService.queryTrash(vaultId, uid, expired: true);
+    for (final row in expired) {
+      if (_uid != uid) return;
+      final id = row['id'] as int;
+      if (row['category'] == 'Documents') {
+        await const LocalAttachmentStore().remove(uid, vaultId, id);
+      } else if (row['syncId'] != null) {
+        continue;
+      }
+      await _databaseService.purgeExpiredLocalEntry(id, vaultId, uid);
+    }
+  }
+
   Future<Entry?> _findById(int? id) async {
     if (id == null) return null;
 

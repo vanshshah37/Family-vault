@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
 import '../../features/auth/auth_gate_screen.dart';
+import '../entries/recycle_bin_screen.dart';
 import '../../models/family_vault.dart';
 import '../../models/vault_join_request.dart';
 import '../../models/vault_member.dart';
@@ -412,6 +413,19 @@ class _VaultSettingsScreenState extends State<VaultSettingsScreen> {
                 title: const Text('Security'),
                 trailing: const Icon(Icons.chevron_right_rounded),
                 onTap: () => AppRouter.openSecuritySettings(context),
+              ),
+            ),
+            Card(
+              child: ListTile(
+                leading: const Icon(Icons.restore_from_trash_outlined),
+                title: const Text('Recycle Bin'),
+                subtitle:
+                    const Text('Restore entries deleted in the last 30 days'),
+                onTap: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                      builder: (_) =>
+                          RecycleBinScreen(vaultId: widget.vaultId)),
+                ),
               ),
             ),
             const SizedBox(height: 24),

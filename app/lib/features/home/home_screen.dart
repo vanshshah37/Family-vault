@@ -57,6 +57,15 @@ class _HomeScreenState extends State<HomeScreen> {
       EntrySyncService.changes.addListener(_onEntriesChanged);
     }
     _loadDashboardData();
+    _cleanExpiredLocalTrash();
+  }
+
+  Future<void> _cleanExpiredLocalTrash() async {
+    try {
+      await EntryRepository(vaultId: widget.vaultId).purgeExpiredLocalTrash();
+    } catch (_) {
+      // Expired entries remain hidden. Try file cleanup again next time.
+    }
   }
 
   void _onEntriesChanged() {

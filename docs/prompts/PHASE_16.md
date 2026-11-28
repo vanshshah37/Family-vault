@@ -25,15 +25,18 @@ SQLite keeps local entries and pending uploads. Firestore stores one record for 
 - One initial server load for each account and vault on a device.
 - Automatic delivery of changes while the vault is open and unlocked.
 - Catch-up after reopening, retry for offline uploads, and a Sync Now button.
+- A Recycle Bin for entries deleted after this update, with 30-day recovery.
 
 ## Explicitly Excluded
 
 - Moving the vault into one record, adding entry quotas, or sending local Documents to the cloud.
-- Recycle Bin and attachment-size limits remain follow-up work. Existing deletion markers are preserved.
+- Attachment-size limits are outside this phase. Entries already permanently deleted cannot be recovered.
 
 # User Flow
 
 Save an entry normally. It is available locally right away. Online devices see the changed entry automatically. Offline devices catch up on reconnect or when the vault opens again. Sync Now is an optional manual retry.
+
+Deleting an entry moves it to **Vault Settings → Recycle Bin**. Restore puts it back in its original category. Shared entries move to or from the bin on other devices when they sync. Documents and their attachments stay in their original device’s bin.
 
 # Core Architecture
 
@@ -41,6 +44,7 @@ Save an entry normally. It is available locally right away. Online devices see t
 - The first server snapshot includes legacy records without timestamps. After applying it, store a timestamp checkpoint in SQLite per account and vault.
 - Listen from the saved timestamp on subsequent opens. Include ties and discard duplicate revisions. Cached or unconfirmed snapshots do not advance the checkpoint.
 - Cancel the listener on lock, sign-out, or vault switch. Retry pending writes independently of incoming changes.
+- Store trash state locally and queue shared trash and restore changes. Firestore sets the shared deletion time on receipt. After 30 days, the client removes expired payloads when the vault is opened and connected, keeping a sync marker for offline devices. Local attachment cleanup runs when the vault opens.
 
 # Files Expected To Be Modified
 
@@ -67,6 +71,9 @@ Uses the existing SQLite and Firebase packages. Test with isolated accounts. Dep
 4. Save offline, close the app, reopen with internet, and confirm one cloud result. Repeat while leaving the vault open.
 5. Lock, switch vaults, and sign out during sync. Confirm no changes leak between sessions.
 6. Compare Firestore reads for the same idle interval before and after. Allow for initial loads, reconnects, and permission checks.
+7. Move a shared sample entry to the bin on Windows. Verify it leaves the active list on Android, then restore it from Android.
+8. Trash an attached document offline. Restore it from the same device and verify the attachment opens. Confirm it never appears in the other device’s bin.
+9. Use expired test data to verify the entry is no longer recoverable and cleanup drops the payload without resurrecting it on another device.
 
 # Risks
 

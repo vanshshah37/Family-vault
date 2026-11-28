@@ -424,11 +424,11 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
         shape: RoundedRectangleBorder(
           borderRadius: BorderRadius.circular(16),
         ),
-        title: Text('Delete ${_entry.category}?'),
+        title: const Text('Move to Recycle Bin?'),
         content: Text(
           _entry.category == 'Documents'
-              ? 'This removes the document entry and its local attachment.'
-              : '${_entry.owner}\n\nThis action cannot be undone.',
+              ? 'Restore the document and its attachment on this device within 30 days.'
+              : 'You can restore this entry within 30 days.',
         ),
         actionsPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
         actions: [
@@ -441,7 +441,7 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
               backgroundColor: Theme.of(dialogContext).colorScheme.error,
             ),
             onPressed: () => Navigator.pop(dialogContext, true),
-            child: const Text('Delete'),
+            child: const Text('Move to Bin'),
           ),
         ],
       ),
@@ -451,24 +451,11 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
 
     setState(() => _isDeleting = true);
 
-    final uid = _attachmentUid;
     try {
       await EntryRepository(vaultId: _entry.vaultId).deleteEntry(_entry.id!);
-      var attachmentRemoved = true;
-      if (_entry.category == 'Documents' && uid != null) {
-        try {
-          await _attachmentStore.remove(uid, _entry.vaultId, _entry.id!);
-        } on FileSystemException {
-          attachmentRemoved = false;
-        }
-      }
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(attachmentRemoved
-              ? '✓ Entry Deleted'
-              : 'Entry deleted, but its local file could not be removed.'),
-        ),
+        const SnackBar(content: Text('Moved to Recycle Bin.')),
       );
       Navigator.pop(context);
     } catch (_) {

@@ -36,6 +36,7 @@ class EntrySyncService with WidgetsBindingObserver {
   bool _startingWatch = false;
   bool _serverReady = false;
   bool _hasConflict = false;
+  DateTime? _lastTrashCleanup;
   bool _running = false;
   bool _closed = false;
   Timer? _debounce;
@@ -97,6 +98,11 @@ class EntrySyncService with WidgetsBindingObserver {
     localChanges.value = vaultId;
   }
 
+  static void notifyEntriesChanged(String vaultId) {
+    changes.value = null;
+    changes.value = vaultId;
+  }
+
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed) unawaited(sync());
@@ -137,6 +143,7 @@ class EntrySyncService with WidgetsBindingObserver {
         final operationId = operation['operationId'] as String;
         final base = operation['baseRevision'] as int;
         final payload = operation['payload'] as String?;
+        final trash = operation['trash'] == 1;
         final decoded = payload == null ? null : jsonDecode(payload) as Map;
         if (decoded?['category'] == 'Documents') {
           await _db.acknowledge(operationId);
@@ -151,16 +158,26 @@ class EntrySyncService with WidgetsBindingObserver {
             return true;
           }
           if (current?['operationId'] == operationId) return true;
-          if ((current?['revision'] ?? 0) != base ||
-              current?['deleted'] == true) {
+          if ((current?['revision'] ?? 0) != base) {
             return false;
+          }
+          if (current?['deleted'] == true) {
+            final trashedAt = current?['trashedAt'];
+            if (trashedAt is! Timestamp ||
+                trash ||
+                decoded == null ||
+                !DateTime.now().isBefore(
+                    trashedAt.toDate().add(DatabaseService.trashRetention))) {
+              return false;
+            }
           }
           txn.set(ref, {
             'revision': base + 1,
             'operationId': operationId,
             'updatedByUid': uid,
-            'deleted': payload == null,
+            'deleted': payload == null || trash,
             'changedAt': FieldValue.serverTimestamp(),
+            if (trash) 'trashedAt': FieldValue.serverTimestamp(),
             if (decoded != null) 'entry': decoded,
           });
           return true;
@@ -172,11 +189,54 @@ class EntrySyncService with WidgetsBindingObserver {
         }
       }
       _hasConflict = conflicts.isNotEmpty;
+      if (_serverReady && _active) {
+        try {
+          await _expireCloudTrash(records);
+        } on FirebaseException {
+          // Expiry maintenance must not mask the sync result for new writes.
+        }
+      }
       await _refreshStatus();
     } catch (error) {
       await _reportFailure(error);
     } finally {
       _running = false;
+    }
+  }
+
+  Future<void> _expireCloudTrash(
+      CollectionReference<Map<String, dynamic>> records) async {
+    final now = DateTime.now();
+    final last = _lastTrashCleanup;
+    if (last != null && now.difference(last) < const Duration(hours: 24)) {
+      return;
+    }
+    final cutoff =
+        Timestamp.fromDate(now.subtract(DatabaseService.trashRetention));
+    _lastTrashCleanup = now;
+    final oldTrash = await records
+        .where('trashedAt', isLessThanOrEqualTo: cutoff)
+        .limit(50)
+        .get(const GetOptions(source: Source.server));
+    for (final document in oldTrash.docs) {
+      if (!_active) return;
+      await FirebaseFirestore.instance.runTransaction((txn) async {
+        final current = (await txn.get(document.reference)).data();
+        final trashedAt = current?['trashedAt'];
+        if (!_active ||
+            current?['deleted'] != true ||
+            trashedAt is! Timestamp ||
+            trashedAt.compareTo(cutoff) > 0) {
+          return;
+        }
+        txn.set(document.reference, {
+          'revision': (current!['revision'] as int) + 1,
+          'operationId': 'phase16-trash-expiry',
+          'updatedByUid': uid,
+          'deleted': true,
+          'changedAt': FieldValue.serverTimestamp(),
+        });
+      });
     }
   }
 
@@ -295,19 +355,29 @@ class EntrySyncService with WidgetsBindingObserver {
         }
         continue;
       }
-      final payload = record['deleted'] == true || raw is! Map
-          ? null
-          : <String, Object?>{
-              for (final key in ['category', 'owner', 'createdAt', 'updatedAt'])
-                key: raw[key],
-              'data': jsonEncode(raw['data']),
-            };
+      final trashedAt = record['trashedAt'];
+      final payload =
+          (record['deleted'] == true && trashedAt is! Timestamp) || raw is! Map
+              ? null
+              : <String, Object?>{
+                  for (final key in [
+                    'category',
+                    'owner',
+                    'createdAt',
+                    'updatedAt'
+                  ])
+                    key: raw[key],
+                  'data': jsonEncode(raw['data']),
+                };
       changed = await _db.applyRemote(
             uid,
             vaultId,
             document.id,
             record['revision'] as int,
             payload,
+            trashedAt: trashedAt is Timestamp
+                ? trashedAt.millisecondsSinceEpoch
+                : null,
           ) ||
           changed;
     }
@@ -316,8 +386,7 @@ class EntrySyncService with WidgetsBindingObserver {
         uid, vaultId, latest?.seconds ?? 0, latest?.nanoseconds ?? 0);
     if (!current()) return;
     if (changed) {
-      changes.value = null;
-      changes.value = vaultId;
+      notifyEntriesChanged(vaultId);
     }
   }
 

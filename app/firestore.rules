@@ -70,9 +70,10 @@ service cloud.firestore {
             record.updatedByUid == request.auth.uid &&
             record.deleted is bool &&
             record.changedAt == request.time &&
-            record.keys().hasOnly(['revision', 'operationId', 'updatedByUid', 'deleted', 'entry', 'changedAt']) &&
-            ((record.deleted && !('entry' in record)) ||
-              (!record.deleted && record.entry is map &&
+            record.keys().hasOnly(['revision', 'operationId', 'updatedByUid', 'deleted', 'entry', 'changedAt', 'trashedAt']) &&
+            ((record.deleted && !('entry' in record) && !('trashedAt' in record)) ||
+              (((!record.deleted && !('trashedAt' in record)) ||
+                (record.deleted && record.trashedAt == request.time)) && record.entry is map &&
                 record.entry.keys().hasOnly(['category', 'owner', 'createdAt', 'updatedAt', 'data']) &&
                 record.entry.category is string && record.entry.category != 'Documents' &&
                 record.entry.owner is string &&
@@ -83,9 +84,15 @@ service cloud.firestore {
         allow create: if acceptsWrites() && validEntry() &&
           request.resource.data.revision == 1 && !request.resource.data.deleted;
         allow update: if acceptsWrites() && validEntry() &&
-          !resource.data.deleted && request.resource.data.revision == resource.data.revision + 1 &&
-          (resource.data.entry.category != 'Documents' ||
-            (isVaultOwner() && request.resource.data.deleted));
+          request.resource.data.revision == resource.data.revision + 1 &&
+          ((!resource.data.deleted &&
+            (resource.data.entry.category != 'Documents' ||
+              (isVaultOwner() && request.resource.data.deleted && !('entry' in request.resource.data)))) ||
+           (resource.data.deleted && 'trashedAt' in resource.data &&
+            ((!request.resource.data.deleted &&
+              request.time < resource.data.trashedAt + duration.value(30, 'd')) ||
+             (request.resource.data.deleted && !('entry' in request.resource.data) &&
+              request.time >= resource.data.trashedAt + duration.value(30, 'd')))));
         allow delete: if isVaultOwner() &&
           get(/databases/$(database)/documents/vaults/$(vaultId)).data.get('deleting', false) == true;
       }
