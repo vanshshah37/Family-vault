@@ -99,6 +99,7 @@ class _LockScreenState extends State<LockScreen> {
   /// tree — so the "Unlock" button can never be stuck showing a spinner
   /// forever.
   Future<void> _handlePinSubmit() async {
+    if (_isVerifying) return;
     final pin = _pinController.text.trim();
     if (pin.length < 4 || pin.length > 8) {
       setState(() => _errorMessage = 'Enter your 4–8 digit PIN.');
@@ -119,6 +120,11 @@ class _LockScreenState extends State<LockScreen> {
       } else {
         setState(() => _errorMessage = 'Incorrect PIN. Please try again.');
         _pinController.clear();
+      }
+    } on PinVerificationBlocked {
+      if (mounted) {
+        setState(() =>
+            _errorMessage = 'Too many PIN attempts. Try again in 30 seconds.');
       }
     } finally {
       if (mounted) {

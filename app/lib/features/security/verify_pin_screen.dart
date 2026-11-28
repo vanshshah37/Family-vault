@@ -33,6 +33,7 @@ class _VerifyPinScreenState extends State<VerifyPinScreen> {
   }
 
   Future<void> _handleVerify() async {
+    if (_isChecking) return;
     final pin = _pinController.text.trim();
     if (pin.length < 4 || pin.length > 8) return;
 
@@ -47,6 +48,13 @@ class _VerifyPinScreenState extends State<VerifyPinScreen> {
       setState(() {
         _result = isValid ? _VerifyResult.correct : _VerifyResult.incorrect;
       });
+    } on PinVerificationBlocked {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+              content: Text('Too many PIN attempts. Try again in 30 seconds.')),
+        );
+      }
     } finally {
       if (mounted) {
         setState(() => _isChecking = false);

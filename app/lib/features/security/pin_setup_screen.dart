@@ -64,11 +64,23 @@ class _PinSetupScreenState extends State<PinSetupScreen> {
   }
 
   Future<void> _handleContinue() async {
+    if (_isBusy) return;
     final value = _pinController.text.trim();
 
     if (_step == _Step.verifyCurrent) {
       setState(() => _isBusy = true);
-      final isValid = await SecurityPreferencesStore.verifyPin(value);
+      final bool isValid;
+      try {
+        isValid = await SecurityPreferencesStore.verifyPin(value);
+      } on PinVerificationBlocked {
+        if (mounted) {
+          setState(() {
+            _isBusy = false;
+            _errorMessage = 'Too many PIN attempts. Try again in 30 seconds.';
+          });
+        }
+        return;
+      }
       if (!mounted) return;
       setState(() => _isBusy = false);
 
