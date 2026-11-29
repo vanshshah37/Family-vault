@@ -5,7 +5,7 @@
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/vault_data_extraction_rules"
-        android:label="app"
+        android:label="Family Vault"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher">
         <activity
