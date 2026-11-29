@@ -1,12 +1,18 @@
 import 'dart:io';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'database_constants.dart';
+import '../services/local_attachment_store.dart';
+import '../services/local_vault_cipher.dart';
+import '../services/local_vault_key_store.dart';
 import '../utils/credential_fields.dart';
+
+part 'database_migration.dart';
 
 /// Owns the SQLite [Database] lifecycle: resolving the file path, opening
 /// it, and creating the schema on first run.
@@ -21,25 +27,60 @@ import '../utils/credential_fields.dart';
 /// this class itself is unaware of which backend is active — it only
 /// calls the platform-agnostic `sqflite` API.
 class DatabaseService {
-  DatabaseService._internal();
+  DatabaseService._internal()
+      : _file = null,
+        _keyStore = null;
 
-  static final DatabaseService instance = DatabaseService._internal();
+  /// Opens a separate encrypted database. The caller provisions and supplies
+  /// the key. Moving existing vault data into this database requires migration.
+  DatabaseService.encrypted(File file, LocalVaultKeyStore keyStore)
+      : _file = file,
+        _keyStore = keyStore;
 
-  Database? _database;
+  static DatabaseService _instance = DatabaseService._internal();
+  static DatabaseService get instance => _instance;
 
-  Future<Database> get _db async {
-    _database ??= await _open();
-    return _database!;
+  static void activateEncrypted(File file, LocalVaultKeyStore keyStore) {
+    _instance = DatabaseService.encrypted(file, keyStore);
+  }
+
+  final File? _file;
+  final LocalVaultKeyStore? _keyStore;
+  Future<Database>? _database;
+
+  Future<Database> get _db =>
+      _database ??= _open().onError<Object>((error, stack) {
+        _database = null;
+        Error.throwWithStackTrace(error, stack);
+      });
+
+  Future<void> close() async {
+    final open = _database;
+    if (open == null) return;
+    try {
+      await (await open).close();
+    } finally {
+      _database = null;
+    }
   }
 
   Future<Database> _open() async {
-    final directory = await getApplicationDocumentsDirectory();
-    final path =
-        '${directory.path}${Platform.pathSeparator}${DatabaseConstants.databaseName}';
+    final path = _file?.path ??
+        '${(await getApplicationDocumentsDirectory()).path}'
+            '${Platform.pathSeparator}${DatabaseConstants.databaseName}';
 
     return openDatabase(
       path,
       version: DatabaseConstants.databaseVersion,
+      onConfigure: _keyStore == null
+          ? null
+          : (db) async {
+              final mode = await db.rawQuery('PRAGMA journal_mode = DELETE');
+              if (mode.single.values.single != 'delete') {
+                throw StateError(
+                    'Could not configure encrypted SQLite storage.');
+              }
+            },
       onCreate: (db, version) async {
         await db.execute('''
           CREATE TABLE ${DatabaseConstants.entriesTable} (
@@ -143,8 +184,77 @@ class DatabaseService {
   static const _outbox = DatabaseConstants.syncOutboxTable;
   static const _entries = DatabaseConstants.entriesTable;
 
+  Future<T> _withCipher<T>(
+      Future<T> Function(LocalVaultCipher? cipher) action) async {
+    final cipher = await _keyStore?.openExisting();
+    try {
+      return await action(cipher);
+    } finally {
+      cipher?.close();
+    }
+  }
+
+  Future<Map<String, Object?>> _sealEntry(LocalVaultCipher cipher,
+      Map<String, Object?> row, String? uid, String? vault, int id) async {
+    final owned = (uid?.isNotEmpty ?? false) && (vault?.isNotEmpty ?? false);
+    final data = await cipher.encrypt(
+      utf8.encode(jsonEncode([row['owner'] as String, row['data'] as String])),
+      purpose:
+          owned ? VaultCipherPurpose.entry : VaultCipherPurpose.unassignedEntry,
+      uid: owned ? uid! : 'unassigned',
+      vaultId: owned ? vault! : 'unassigned',
+      recordId: id.toString(),
+    );
+    return {...row, 'owner': '', 'data': data};
+  }
+
+  Future<Map<String, Object?>> _openEntry(LocalVaultCipher cipher,
+      Map<String, Object?> row, String? uid, String? vault) async {
+    final owned = (uid?.isNotEmpty ?? false) && (vault?.isNotEmpty ?? false);
+    final data = await cipher.decrypt(
+      row['data'] as Uint8List,
+      purpose:
+          owned ? VaultCipherPurpose.entry : VaultCipherPurpose.unassignedEntry,
+      uid: owned ? uid! : 'unassigned',
+      vaultId: owned ? vault! : 'unassigned',
+      recordId: (row['id'] as int).toString(),
+    );
+    final fields = jsonDecode(utf8.decode(data)) as List<dynamic>;
+    return {...row, 'owner': fields[0] as String, 'data': fields[1] as String};
+  }
+
+  Future<int> _insertEntryRow(Transaction txn, LocalVaultCipher? cipher,
+      Map<String, Object?> row, String uid, String vault) async {
+    if (cipher == null) return txn.insert(_entries, row);
+    // Reserve the SQLite ID before binding the ciphertext to it. The insert
+    // and update share one transaction, and the reservation holds no secrets.
+    final id = await txn.insert(_entries, {...row, 'owner': '', 'data': ''});
+    final encrypted = await _sealEntry(cipher, row, uid, vault, id);
+    await txn.update(_entries, encrypted, where: 'id = ?', whereArgs: [id]);
+    return id;
+  }
+
+  Future<T> _entryTransaction<T>(
+      Future<T> Function(Transaction txn, LocalVaultCipher? cipher) action) {
+    return _withCipher((cipher) async {
+      return (await _db).transaction((txn) => action(txn, cipher));
+    });
+  }
+
+  Future<List<Map<String, Object?>>> _openEntries(
+      List<Map<String, Object?>> rows, String uid, String vault) async {
+    if (rows.isEmpty) return rows;
+    return _withCipher((cipher) async {
+      if (cipher == null) return rows;
+      return [
+        for (final row in rows) await _openEntry(cipher, row, uid, vault)
+      ];
+    });
+  }
+
   Future<void> _queue(
     Transaction txn,
+    LocalVaultCipher? cipher,
     String uid,
     String vault,
     String syncId,
@@ -152,19 +262,27 @@ class DatabaseService {
     Map<String, Object?>? row, {
     bool trash = false,
   }) async {
-    String? payload;
+    final operationId = _newId();
+    Object? payload;
     if (row != null) {
       final data =
           Map<String, dynamic>.from(jsonDecode(row['data'] as String) as Map);
       data.remove(CredentialFields.previousPasswordKey);
-      payload = jsonEncode({
+      final json = jsonEncode({
         for (final key in ['category', 'owner', 'createdAt', 'updatedAt'])
           key: row[key],
         'data': data,
       });
+      payload = cipher == null
+          ? json
+          : await cipher.encrypt(utf8.encode(json),
+              purpose: VaultCipherPurpose.pendingChange,
+              uid: uid,
+              vaultId: vault,
+              recordId: operationId);
     }
     await txn.insert(_outbox, {
-      'operationId': _newId(),
+      'operationId': operationId,
       'accountUid': uid,
       'vaultId': vault,
       'syncId': syncId,
@@ -174,11 +292,36 @@ class DatabaseService {
     });
   }
 
-  Future<List<Map<String, Object?>>> pending(String uid, String vault) async =>
-      (await _db).query(_outbox,
-          where: 'accountUid = ? AND vaultId = ?',
-          whereArgs: [uid, vault],
-          orderBy: 'sequence');
+  Future<List<Map<String, Object?>>> pending(String uid, String vault) async {
+    final rows = await (await _db).query(_outbox,
+        where: 'accountUid = ? AND vaultId = ?',
+        whereArgs: [uid, vault],
+        orderBy: 'sequence');
+    if (rows.isEmpty) return rows;
+    return _withCipher((cipher) async {
+      if (cipher == null) return rows;
+      return [
+        for (final row in rows) await _openPending(cipher, row),
+      ];
+    });
+  }
+
+  Future<Map<String, Object?>> _openPending(
+      LocalVaultCipher cipher, Map<String, Object?> row) async {
+    final payload = row['payload'];
+    if (payload == null) return row;
+    if (payload is! Uint8List) {
+      throw const FormatException('Unencrypted pending vault change.');
+    }
+    return {
+      ...row,
+      'payload': utf8.decode(await cipher.decrypt(payload,
+          purpose: VaultCipherPurpose.pendingChange,
+          uid: row['accountUid'] as String,
+          vaultId: row['vaultId'] as String,
+          recordId: row['operationId'] as String)),
+    };
+  }
 
   Future<void> acknowledge(String operationId) async {
     await (await _db)
@@ -188,7 +331,7 @@ class DatabaseService {
   Future<bool> applyRemote(String uid, String vault, String syncId,
       int revision, Map<String, Object?>? payload,
       {int? trashedAt}) async {
-    return (await _db).transaction((txn) async {
+    return _entryTransaction((txn, cipher) async {
       const scope = 'syncUid = ? AND vaultId = ? AND syncId = ?';
       final args = [uid, vault, syncId];
       if ((await txn.query(_outbox,
@@ -220,7 +363,9 @@ class DatabaseService {
           jsonDecode(payload['data'] as String) as Map);
       data.remove(CredentialFields.previousPasswordKey);
       if (old != null) {
-        final history = (jsonDecode(old['data'] as String)
+        final previous =
+            cipher == null ? old : await _openEntry(cipher, old, uid, vault);
+        final history = (jsonDecode(previous['data'] as String)
             as Map)[CredentialFields.previousPasswordKey];
         if (history is String) {
           data[CredentialFields.previousPasswordKey] = history;
@@ -236,16 +381,23 @@ class DatabaseService {
         'trashedAt': trashedAt
       };
       if (old == null) {
-        await txn.insert(_entries, values);
+        await _insertEntryRow(txn, cipher, values, uid, vault);
       } else {
-        await txn.update(_entries, values, where: scope, whereArgs: args);
+        await txn.update(
+            _entries,
+            cipher == null
+                ? values
+                : await _sealEntry(
+                    cipher, values, uid, vault, old['id'] as int),
+            where: scope,
+            whereArgs: args);
       }
       return true;
     });
   }
 
   Future<void> shareEntry(int id, String vault, String uid) async {
-    await (await _db).transaction((txn) async {
+    await _entryTransaction((txn, cipher) async {
       const scope =
           'id = ? AND vaultId = ? AND syncUid = ? AND syncId IS NULL AND trashedAt IS NULL';
       final rows =
@@ -257,7 +409,9 @@ class DatabaseService {
       await txn.update(
           _entries, {'syncId': syncId, 'syncUid': uid, 'revision': 1},
           where: scope, whereArgs: [id, vault, uid]);
-      await _queue(txn, uid, vault, syncId, 0, rows.single);
+      final row = rows.single;
+      await _queue(txn, cipher, uid, vault, syncId, 0,
+          cipher == null ? row : await _openEntry(cipher, row, uid, vault));
     });
   }
 
@@ -297,22 +451,27 @@ class DatabaseService {
     if (uid == null || uid.isEmpty) {
       throw StateError('Sign in to save vault entries.');
     }
-    final db = await _db;
+    final vault = values['vaultId'] as String;
     if (values['category'] == 'Documents') {
       if (saveAttachment == null) {
         throw StateError('A local attachment is required.');
       }
-      return db.transaction((txn) async {
-        final id = await txn.insert(_entries, {...values, 'syncUid': uid});
+      return _entryTransaction((txn, cipher) async {
+        final id = await _insertEntryRow(
+            txn, cipher, {...values, 'syncUid': uid}, uid, vault);
         await saveAttachment(id);
         return id;
       });
     }
-    return db.transaction((txn) async {
+    return _entryTransaction((txn, cipher) async {
       final syncId = _newId();
-      final id = await txn.insert(_entries,
-          {...values, 'syncId': syncId, 'syncUid': uid, 'revision': 1});
-      await _queue(txn, uid, values['vaultId'] as String, syncId, 0, values);
+      final id = await _insertEntryRow(
+          txn,
+          cipher,
+          {...values, 'syncId': syncId, 'syncUid': uid, 'revision': 1},
+          uid,
+          vault);
+      await _queue(txn, cipher, uid, vault, syncId, 0, values);
       return id;
     });
   }
@@ -322,34 +481,34 @@ class DatabaseService {
       {String? uid}) async {
     if (uid == null || uid.isEmpty) return [];
     final db = await _db;
-    return db.query(
+    final rows = await db.query(
       DatabaseConstants.entriesTable,
       where: 'vaultId = ? AND syncUid = ? AND trashedAt IS NULL',
       whereArgs: [vaultId, uid],
     );
+    return _openEntries(rows, uid, vaultId);
   }
 
   /// Updates the row with the given [id] only when it belongs to [vaultId].
   Future<int> updateEntry(int id, String vaultId, Map<String, Object?> values,
       {String? uid, int? expectedRevision}) async {
-    final db = await _db;
-    return _mutate(db, id, vaultId, uid, values,
+    return _mutate(id, vaultId, uid, values,
         expectedRevision: expectedRevision);
   }
 
   /// Moves the entry to the Recycle Bin.
   Future<int> deleteEntry(int id, String vaultId, {String? uid}) async {
-    final db = await _db;
-    return _mutate(db, id, vaultId, uid, null);
+    return _mutate(id, vaultId, uid, null);
   }
 
-  Future<int> _mutate(Database db, int id, String vault, String? uid,
-      Map<String, Object?>? values,
+  Future<int> _mutate(
+      int id, String vault, String? uid, Map<String, Object?>? values,
       {int? expectedRevision}) {
-    return db.transaction((txn) async {
+    if (uid == null || uid.isEmpty) return Future.value(0);
+    return _entryTransaction((txn, cipher) async {
       const scope =
           'id = ? AND vaultId = ? AND syncUid = ? AND trashedAt IS NULL';
-      final args = [id, vault, uid ?? ''];
+      final args = [id, vault, uid];
       final rows = await txn.query(_entries, where: scope, whereArgs: args);
       if (rows.isEmpty) return 0;
       final row = rows.single;
@@ -359,7 +518,9 @@ class DatabaseService {
         throw StateError('The entry changed. Reopen it before editing.');
       }
       if (syncId != null && row['category'] != 'Documents') {
-        await _queue(txn, uid!, vault, syncId, revision, values ?? row,
+        final payload = values ??
+            (cipher == null ? row : await _openEntry(cipher, row, uid, vault));
+        await _queue(txn, cipher, uid, vault, syncId, revision, payload,
             trash: values == null);
       }
       if (values == null) {
@@ -372,7 +533,10 @@ class DatabaseService {
             where: scope,
             whereArgs: args);
       }
-      return txn.update(_entries, {...values, 'revision': revision + 1},
+      final saved = cipher == null
+          ? values
+          : await _sealEntry(cipher, values, uid, vault, id);
+      return txn.update(_entries, {...saved, 'revision': revision + 1},
           where: scope, whereArgs: args);
     });
   }
@@ -381,15 +545,16 @@ class DatabaseService {
       {required bool expired}) async {
     final cutoff =
         DateTime.now().subtract(trashRetention).millisecondsSinceEpoch;
-    return (await _db).query(_entries,
+    final rows = await (await _db).query(_entries,
         where: 'vaultId = ? AND syncUid = ? '
             'AND trashedAt ${expired ? '<=' : '>'} ?',
         whereArgs: [vault, uid, cutoff],
         orderBy: 'trashedAt DESC');
+    return _openEntries(rows, uid, vault);
   }
 
   Future<void> restoreEntry(int id, String vault, String uid) async {
-    await (await _db).transaction((txn) async {
+    await _entryTransaction((txn, cipher) async {
       final cutoff =
           DateTime.now().subtract(trashRetention).millisecondsSinceEpoch;
       const scope = 'id = ? AND vaultId = ? AND syncUid = ? AND trashedAt > ?';
@@ -400,7 +565,8 @@ class DatabaseService {
       final revision = row['revision'] as int;
       final syncId = row['syncId'] as String?;
       if (syncId != null && row['category'] != 'Documents') {
-        await _queue(txn, uid, vault, syncId, revision, row);
+        await _queue(txn, cipher, uid, vault, syncId, revision,
+            cipher == null ? row : await _openEntry(cipher, row, uid, vault));
       }
       await txn.update(_entries, {'trashedAt': null, 'revision': revision + 1},
           where: scope, whereArgs: args);

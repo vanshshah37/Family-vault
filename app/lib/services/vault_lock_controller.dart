@@ -81,17 +81,13 @@ class VaultLockController with WidgetsBindingObserver {
   /// [VaultSecurityOverlay], and the auto-lock timer itself all funnel
   /// through this same method.
   ///
-  /// Bug fix: previously guarded with `if (state.value ==
-  /// VaultLockState.unlocked)` before writing — redundant, since
-  /// `ValueNotifier` already no-ops an identical write on its own, and a
-  /// guard here only added a way for "Lock Now" to silently do nothing
-  /// if `state.value` were ever anything other than exactly `unlocked`
-  /// at call time. Unconditional and idempotent now: always cancels the
-  /// timer and always sets `locked`, regardless of the prior value.
+  /// Keep first-time setup available until a PIN has been created.
   void lock() {
     _cancelTimer();
     _backgroundedAt = null;
-    state.value = VaultLockState.locked;
+    if (state.value != VaultLockState.needsSetup) {
+      state.value = VaultLockState.locked;
+    }
   }
 
   /// Called on every user pointer interaction while unlocked (see

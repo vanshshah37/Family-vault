@@ -4,11 +4,14 @@ import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:path_provider/path_provider.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
+import 'database/database_service.dart';
 import 'features/auth/auth_gate_screen.dart';
 import 'features/security/vault_security_overlay.dart';
 import 'firebase_options.dart';
+import 'services/local_attachment_store.dart';
 import 'services/vault_lock_controller.dart';
 import 'theme/app_theme.dart';
 
@@ -47,7 +50,98 @@ Future<void> main() async {
   // Firebase.initializeApp() call above.
   await VaultLockController.instance.initialize();
 
-  runApp(const ProviderScope(child: FamilyVaultApp()));
+  runApp(const ProviderScope(child: _StorageStartup()));
+}
+
+class _StorageStartup extends StatefulWidget {
+  const _StorageStartup();
+
+  @override
+  State<_StorageStartup> createState() => _StorageStartupState();
+}
+
+class _StorageStartupState extends State<_StorageStartup> {
+  LocalVaultMigration? _migration;
+  String _progress = 'Preparing local vault storage…';
+  late Future<void> _storage = _prepareStorage();
+
+  Future<void> _prepareStorage() async {
+    if (!Platform.isAndroid && !Platform.isWindows) return;
+    final migration = LocalVaultMigration(
+        await getApplicationDocumentsDirectory(),
+        await getApplicationSupportDirectory());
+    // A first upgrade is enabled explicitly while disposable-device checks
+    // are being completed. A device already migrated always opens encrypted.
+    if (!const bool.fromEnvironment('FV_ENABLE_LOCAL_ENCRYPTION') &&
+        !await migration.hasStarted()) {
+      return;
+    }
+    await migration.prepare(onProgress: (stage) {
+      if (!mounted) return;
+      setState(() {
+        _progress = switch (stage) {
+          LocalVaultMigrationStage.copying => 'Encrypting local vault data…',
+          LocalVaultMigrationStage.verifying => 'Checking the encrypted copy…',
+          LocalVaultMigrationStage.cleaning => 'Finishing the storage upgrade…',
+        };
+      });
+    });
+    _migration = migration;
+    DatabaseService.activateEncrypted(
+        migration.encryptedFile, migration.keyStore);
+    LocalAttachmentStore.activateEncrypted(
+        migration.support, migration.keyStore);
+  }
+
+  @override
+  void dispose() {
+    _migration?.close();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return FutureBuilder<void>(
+      future: _storage,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.done &&
+            !snapshot.hasError) {
+          return const FamilyVaultApp();
+        }
+        return MaterialApp(
+          theme: AppTheme.lightTheme,
+          debugShowCheckedModeBanner: false,
+          home: Scaffold(
+            body: Center(
+              child: Padding(
+                padding: const EdgeInsets.all(24),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (snapshot.hasError) ...[
+                      const Text(
+                          'Could not open or verify local vault storage. '
+                          'Check that your device key and vault storage are available.'),
+                      const SizedBox(height: 12),
+                      FilledButton(
+                          onPressed: () => setState(() {
+                                _storage = _prepareStorage();
+                              }),
+                          child: const Text('Try again')),
+                    ] else ...[
+                      const CircularProgressIndicator(),
+                      const SizedBox(height: 12),
+                      Text(_progress),
+                    ],
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
 }
 
 class FamilyVaultApp extends StatelessWidget {

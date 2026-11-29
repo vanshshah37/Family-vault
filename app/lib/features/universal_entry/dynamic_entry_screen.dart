@@ -81,7 +81,7 @@ class _DynamicEntryScreenState extends State<DynamicEntryScreen> {
   Future<void> _pickAttachment() async {
     setState(() => _pickingAttachment = true);
     try {
-      final selected = await const LocalAttachmentStore().select();
+      final selected = await LocalAttachmentStore.instance.select();
       if (mounted && selected != null) setState(() => _attachment = selected);
     } catch (_) {
       if (mounted) {

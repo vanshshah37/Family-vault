@@ -1,6 +1,7 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
+import '../../services/vault_lock_controller.dart';
 import '../../utils/member_display_name.dart';
 import '../vault/vault_gate_screen.dart';
 import 'sign_in_screen.dart';
@@ -45,17 +46,23 @@ class _AuthGateScreenState extends State<AuthGateScreen> {
           return const SignInScreen();
         }
 
-        if ((user.displayName?.trim().isEmpty ?? true) &&
-            _skipNameForUid != user.uid) {
-          return _ChooseDisplayName(
-            key: ValueKey(user.uid),
-            user: user,
-            onContinue: () => setState(() => _skipNameForUid = user.uid),
-          );
-        }
-        return VaultGateScreen(
-          uid: user.uid,
-          displayName: memberDisplayName(user.displayName),
+        return ValueListenableBuilder<VaultLockState>(
+          valueListenable: VaultLockController.instance.state,
+          builder: (context, lockState, _) {
+            if (lockState != VaultLockState.unlocked) return const Scaffold();
+            if ((user.displayName?.trim().isEmpty ?? true) &&
+                _skipNameForUid != user.uid) {
+              return _ChooseDisplayName(
+                key: ValueKey(user.uid),
+                user: user,
+                onContinue: () => setState(() => _skipNameForUid = user.uid),
+              );
+            }
+            return VaultGateScreen(
+              uid: user.uid,
+              displayName: memberDisplayName(user.displayName),
+            );
+          },
         );
       },
     );

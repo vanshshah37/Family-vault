@@ -37,7 +37,7 @@ class EntryRepository {
     _assertEntryBelongsToVault(entry);
     final stamped = _stampUpdatedBy(entry);
     final uid = _uid;
-    const store = LocalAttachmentStore();
+    final store = LocalAttachmentStore.instance;
     int? attachmentId;
     final int id;
     try {
@@ -133,7 +133,7 @@ class EntryRepository {
       if (_uid != uid) return;
       final id = row['id'] as int;
       if (row['category'] == 'Documents') {
-        await const LocalAttachmentStore().remove(uid, vaultId, id);
+        await LocalAttachmentStore.instance.remove(uid, vaultId, id);
       } else if (row['syncId'] != null) {
         continue;
       }

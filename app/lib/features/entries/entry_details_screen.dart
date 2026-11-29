@@ -9,8 +9,10 @@ import '../../core/constants/form_definitions.dart';
 import '../../models/entry.dart';
 import '../../repositories/entry_repository.dart';
 import '../../services/local_attachment_store.dart';
+import '../../services/vault_lock_controller.dart';
 import '../../utils/credential_fields.dart';
 import 'edit_entry_screen.dart';
+import 'local_attachment_preview_screen.dart';
 
 /// Entry Details — displays every stored field of one [Entry], with Edit
 /// and Delete actions.
@@ -45,8 +47,31 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
   late Entry _entry = widget.entry;
   bool _isDeleting = false;
   bool _attachmentBusy = false;
-  final _attachmentStore = const LocalAttachmentStore();
+  final _attachmentStore = LocalAttachmentStore.instance;
   Future<File?>? _attachment;
+
+  @override
+  void initState() {
+    super.initState();
+    VaultLockController.instance.state.addListener(_hidePasswordsOnLock);
+  }
+
+  @override
+  void dispose() {
+    VaultLockController.instance.state.removeListener(_hidePasswordsOnLock);
+    super.dispose();
+  }
+
+  void _hidePasswordsOnLock() {
+    if (VaultLockController.instance.state.value == VaultLockState.unlocked ||
+        (!_currentPasswordVisible && !_previousPasswordVisible)) {
+      return;
+    }
+    setState(() {
+      _currentPasswordVisible = false;
+      _previousPasswordVisible = false;
+    });
+  }
 
   String? get _attachmentUid => FirebaseAuth.instance.currentUser?.uid;
 
@@ -65,7 +90,16 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
     try {
       switch (action) {
         case 'open':
-          await _attachmentStore.open(uid, _entry.vaultId, id);
+          final preview = await _attachmentStore.read(uid, _entry.vaultId, id);
+          if (!mounted ||
+              FirebaseAuth.instance.currentUser?.uid != uid ||
+              VaultLockController.instance.state.value !=
+                  VaultLockState.unlocked) {
+            preview.bytes.fillRange(0, preview.bytes.length, 0);
+            return;
+          }
+          await Navigator.of(context).push<void>(MaterialPageRoute(
+              builder: (_) => LocalAttachmentPreviewScreen(preview: preview)));
         case 'remove':
           await _attachmentStore.remove(uid, _entry.vaultId, id);
         default:
