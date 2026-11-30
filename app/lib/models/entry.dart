@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import '../core/constants/form_definitions.dart';
 import '../database/database_constants.dart';
 
 /// Persisted Entry — the single row shape saved by the Universal Entry
@@ -76,6 +77,21 @@ class Entry {
   /// JSON-encoded `Map<String, String>` of the dynamic form's field
   /// labels to entered values.
   final String data;
+
+  /// The service name identifies a saved login even when entries share an owner.
+  String? get personalAccountName {
+    if (category != kPersonalAccountsCategory) return null;
+    try {
+      final fields = jsonDecode(data);
+      if (fields is! Map) return null;
+      final name = fields[kPersonalAccountNameField];
+      if (name is! String) return null;
+      final title = name.trim();
+      return title.isEmpty ? null : title;
+    } on FormatException {
+      return null;
+    }
+  }
 
   /// Converts to a row map for `sqflite`'s `insert()`. [id] is omitted
   /// when null so the column's AUTOINCREMENT default applies.

@@ -44,27 +44,22 @@ abstract class EntrySorter {
     final sorted = List<Entry>.of(entries);
 
     final int Function(Entry, Entry) comparator = switch (option) {
-      EntrySortOption.recentlyUpdated =>
-        (a, b) => b.updatedAt.compareTo(a.updatedAt),
-      EntrySortOption.recentlyCreated =>
-        (a, b) => b.createdAt.compareTo(a.createdAt),
-      EntrySortOption.alphabeticalAZ => (a, b) =>
-          _primaryLabel(a).toLowerCase().compareTo(_primaryLabel(b).toLowerCase()),
-      EntrySortOption.alphabeticalZA => (a, b) =>
-          _primaryLabel(b).toLowerCase().compareTo(_primaryLabel(a).toLowerCase()),
+      EntrySortOption.recentlyUpdated => (a, b) =>
+          b.updatedAt.compareTo(a.updatedAt),
+      EntrySortOption.recentlyCreated => (a, b) =>
+          b.createdAt.compareTo(a.createdAt),
+      EntrySortOption.alphabeticalAZ => (a, b) => _primaryLabel(a)
+          .toLowerCase()
+          .compareTo(_primaryLabel(b).toLowerCase()),
+      EntrySortOption.alphabeticalZA => (a, b) => _primaryLabel(b)
+          .toLowerCase()
+          .compareTo(_primaryLabel(a).toLowerCase()),
     };
 
     sorted.sort(comparator);
     return sorted;
   }
 
-  /// Alphabetical sort needs *some* single display string per entry.
-  /// [Entry] has no dedicated "title" field (Phase 06's generic
-  /// category+JSON-data shape), so this falls back to [Entry.owner] —
-  /// the one human-entered, always-present string on every entry
-  /// regardless of category. Both Search and Entry List already treat
-  /// `owner` as the entry's primary subtitle/label today, so this stays
-  /// consistent with existing display conventions rather than inventing
-  /// a new one.
-  static String _primaryLabel(Entry entry) => entry.owner;
+  static String _primaryLabel(Entry entry) =>
+      entry.personalAccountName ?? entry.owner;
 }

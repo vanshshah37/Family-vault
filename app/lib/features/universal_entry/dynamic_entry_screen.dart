@@ -1,6 +1,7 @@
 import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/material.dart';
 
+import '../../core/constants/categories.dart';
 import '../../core/constants/form_definitions.dart';
 import '../../core/models/entry_value.dart';
 import '../../core/models/form_field_definition.dart';
@@ -118,7 +119,7 @@ class _DynamicEntryScreenState extends State<DynamicEntryScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(title: Text(widget.category)),
+      appBar: AppBar(title: Text(categoryDisplayLabel(widget.category))),
       body: SafeArea(
         child: Padding(
           padding: const EdgeInsets.all(16),
@@ -234,7 +235,8 @@ class _DynamicEntryScreenState extends State<DynamicEntryScreen> {
   /// (plus [FormFieldDefinition.type] for the date-specific real-date
   /// check). No category-specific or field-specific branches exist here.
   String? _validate(FormFieldDefinition definition, String? rawValue) {
-    final value = (rawValue ?? '').trim();
+    final text = rawValue ?? '';
+    final value = definition.isPassword ? text : text.trim();
 
     if (definition.required && value.isEmpty) {
       return 'This field is required';
@@ -293,14 +295,15 @@ class _DynamicEntryScreenState extends State<DynamicEntryScreen> {
     }
   }
 
-  /// Trims every value before handing it to Create or Edit — the single
-  /// shared normalization point for both flows.
+  /// Normalizes ordinary fields and preserves passwords exactly as entered.
   List<EntryValue> _collectValues() {
     return [
       for (var i = 0; i < _fields.length; i++)
         EntryValue(
           field: _fields[i].label,
-          value: _controllers[i].text.trim(),
+          value: _fields[i].isPassword
+              ? _controllers[i].text
+              : _controllers[i].text.trim(),
         ),
     ];
   }

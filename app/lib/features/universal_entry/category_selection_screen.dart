@@ -39,13 +39,13 @@ class CategorySelectionScreen extends StatelessWidget {
                 Navigator.push(
                   context,
                   MaterialPageRoute(
-                    builder: (_) => category.label == 'Joint'
+                    builder: (_) => category.id == 'Joint'
                         ? OwnerSelectionScreen(
-                            category: category.label,
+                            category: category.id,
                             vaultId: vaultId,
                           )
                         : DynamicEntryScreen(
-                            category: category.label,
+                            category: category.id,
                             owner: memberDisplayName(
                               FirebaseAuth.instance.currentUser?.displayName,
                             ),

@@ -359,7 +359,7 @@ class _HomeScreenState extends State<HomeScreen> {
         return CategoryCard(
           icon: category.icon,
           label: category.label,
-          onTap: () => _openEntryList(context, category.label),
+          onTap: () => _openEntryList(context, category.id),
         );
       },
     );

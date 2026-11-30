@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:family_vault/core/constants/form_definitions.dart';
 import 'package:family_vault/database/database_service.dart';
 import 'package:family_vault/services/local_vault_key_store.dart';
 import 'package:family_vault/utils/credential_fields.dart';
@@ -51,16 +52,18 @@ Future<void> _checkDatabase(Directory directory) async {
   final database = DatabaseService.encrypted(file, store);
   const row = <String, Object?>{
     'vaultId': _vault,
-    'category': 'Personal',
+    'category': kPersonalAccountsCategory,
     'owner': _owner,
     'createdAt': _date,
     'updatedAt': _date,
   };
   final original = jsonEncode({
+    kPersonalAccountNameField: 'Disposable website',
     'Password': _password,
     CredentialFields.previousPasswordKey: _previous,
   });
   final edited = jsonEncode({
+    kPersonalAccountNameField: 'Disposable website',
     'Password': _edited,
     CredentialFields.previousPasswordKey: _password,
   });
@@ -86,8 +89,13 @@ Future<void> _checkDatabase(Directory directory) async {
     final pending = await database.pending(_uid, _vault);
     _require(pending.length == 4 && pending[2]['trash'] == 1,
         'Pending changes were lost or reordered.');
-    final payload = pending.last['payload'] as String;
-    _require(payload.contains(_edited) && !payload.contains(_password),
+    final payload = jsonDecode(pending.last['payload'] as String) as Map;
+    final sharedFields = payload['data'] as Map;
+    _require(
+        payload['category'] == kPersonalAccountsCategory &&
+            sharedFields[kPersonalAccountNameField] == 'Disposable website' &&
+            sharedFields['Password'] == _edited &&
+            !sharedFields.containsKey(CredentialFields.previousPasswordKey),
         'The sync payload did not preserve the existing password-history rule.');
 
     final remote = {...row};

@@ -1,6 +1,8 @@
 import 'package:file_selector/file_selector.dart' show XFile;
 import 'package:flutter/material.dart';
 
+import '../../core/constants/categories.dart';
+import '../../core/constants/form_definitions.dart';
 import '../../core/models/entry_value.dart';
 import '../../models/entry.dart';
 import '../../repositories/entry_repository.dart';
@@ -63,7 +65,15 @@ class _ReviewEntryScreenState extends State<ReviewEntryScreen> {
                   children: [
                     Text('Category', style: textTheme.bodySmall),
                     const SizedBox(height: 4),
-                    Text(category, style: textTheme.bodyLarge),
+                    Text(categoryDisplayLabel(category),
+                        style: textTheme.bodyLarge),
+                    if (category == kPersonalAccountsCategory) ...[
+                      const SizedBox(height: 8),
+                      Text(
+                        'Members of this vault can view this account after it syncs.',
+                        style: textTheme.bodyMedium,
+                      ),
+                    ],
                     const SizedBox(height: 16),
                     Text('Owner', style: textTheme.bodySmall),
                     const SizedBox(height: 4),

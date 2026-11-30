@@ -148,7 +148,11 @@ class _SearchScreenState extends State<SearchScreen> {
   bool _matchesQuery(Entry entry, String normalizedQuery) {
     if (normalizedQuery.isEmpty) return true;
 
-    if (entry.category.toLowerCase().contains(normalizedQuery)) return true;
+    if (categoryDisplayLabel(entry.category)
+        .toLowerCase()
+        .contains(normalizedQuery)) {
+      return true;
+    }
     if (entry.owner.toLowerCase().contains(normalizedQuery)) return true;
 
     final passwordLabel = CredentialFields.passwordField(entry.category)?.label;
@@ -241,7 +245,7 @@ class _SearchScreenState extends State<SearchScreen> {
   Widget _buildCategoryChips(BuildContext context) {
     final options = [
       _kAllCategories,
-      ...kCategories.map((category) => category.label),
+      ...kCategories.map((category) => category.id),
     ];
 
     return SingleChildScrollView(
@@ -250,7 +254,7 @@ class _SearchScreenState extends State<SearchScreen> {
         children: [
           for (final option in options) ...[
             ChoiceChip(
-              label: Text(option),
+              label: Text(categoryDisplayLabel(option)),
               selected: _selectedCategory == option,
               onSelected: (_) {
                 setState(() => _selectedCategory = option);
@@ -304,15 +308,18 @@ class _SearchScreenState extends State<SearchScreen> {
       itemBuilder: (context, index) {
         final entry = filtered[index];
         final preview = _firstPreviewValue(entry);
+        final accountName = entry.personalAccountName;
         return Card(
           margin: const EdgeInsets.only(bottom: 12),
           shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(12),
           ),
           child: ListTile(
-            title: Text(entry.category),
+            title: Text(accountName ?? categoryDisplayLabel(entry.category)),
             subtitle: Text(
-              preview == null ? entry.owner : '${entry.owner} • $preview',
+              preview == null || preview == accountName
+                  ? entry.owner
+                  : '${entry.owner} • $preview',
             ),
             onTap: () => _openEntry(entry),
           ),

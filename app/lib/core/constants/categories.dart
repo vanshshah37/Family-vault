@@ -1,29 +1,38 @@
 import 'package:flutter/material.dart';
 
-/// A single category definition (icon + label).
-///
-/// Purely a data holder — no business logic. Shared between [HomeScreen]'s
-/// Dashboard categories section and [CategorySelectionScreen]'s Universal
-/// Entry wizard step, so the placeholder category list is defined once.
+import 'form_definitions.dart';
+
+/// A category's stored ID, display label, and icon.
 class CategoryItem {
   const CategoryItem({
     required this.icon,
     required this.label,
-  });
+    String? id,
+  }) : id = id ?? label;
 
   final IconData icon;
   final String label;
+  final String id;
 }
 
-/// Shared placeholder category list (Phase 02–04).
-///
-/// Single source of truth to avoid duplicating this list across the
-/// Dashboard and the Universal Entry Category Selection screen.
+/// Shared by the dashboard, search, and the entry wizard.
 const List<CategoryItem> kCategories = [
-  CategoryItem(icon: Icons.person_rounded, label: 'Personal'),
+  CategoryItem(
+    icon: Icons.person_rounded,
+    id: kPersonalInfoCategory,
+    label: 'Personal Info',
+  ),
+  CategoryItem(icon: Icons.key_rounded, label: kPersonalAccountsCategory),
   CategoryItem(icon: Icons.business_rounded, label: 'Corporate'),
   CategoryItem(icon: Icons.show_chart_rounded, label: 'Share Market'),
   CategoryItem(icon: Icons.groups_rounded, label: 'Joint'),
   CategoryItem(icon: Icons.folder_rounded, label: 'Documents'),
   CategoryItem(icon: Icons.info_rounded, label: 'Information'),
 ];
+
+String categoryDisplayLabel(String id) {
+  for (final category in kCategories) {
+    if (category.id == id) return category.label;
+  }
+  return id;
+}

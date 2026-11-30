@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:flutter/material.dart';
 
+import '../../core/constants/categories.dart';
 import '../../models/entry.dart';
 import '../../repositories/entry_repository.dart';
 import '../../services/entry_sync_service.dart';
@@ -58,7 +59,7 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
     } on TypeError {
       // An older payload may not be a field map.
     }
-    return entry.category;
+    return entry.personalAccountName ?? categoryDisplayLabel(entry.category);
   }
 
   Future<void> _restore(int id) async {
@@ -116,7 +117,8 @@ class _RecycleBinScreenState extends State<RecycleBinScreen> {
                   Card(
                     child: ListTile(
                       title: Text(_title(item.entry)),
-                      subtitle: Text('${item.entry.category} · Deleted '
+                      subtitle: Text(
+                          '${categoryDisplayLabel(item.entry.category)} · Deleted '
                           '${MaterialLocalizations.of(context).formatMediumDate(item.trashedAt)}'),
                       trailing: TextButton(
                         onPressed: _restoring == null

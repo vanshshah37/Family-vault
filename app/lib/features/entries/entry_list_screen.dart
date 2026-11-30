@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 
+import '../../core/constants/categories.dart';
 import '../../models/entry.dart';
 import '../../repositories/entry_repository.dart';
 import '../../services/entry_sync_service.dart';
@@ -92,7 +93,7 @@ class _EntryListScreenState extends State<EntryListScreen> {
   Widget build(BuildContext context) {
     return Scaffold(
       appBar: AppBar(
-        title: Text(widget.category),
+        title: Text(categoryDisplayLabel(widget.category)),
         actions: [_buildSortButton(context)],
       ),
       body: FutureBuilder<List<Entry>>(
@@ -213,7 +214,8 @@ class _EntryTile extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      entry.category,
+                      entry.personalAccountName ??
+                          categoryDisplayLabel(entry.category),
                       style: textTheme.bodyLarge?.copyWith(
                         fontWeight: FontWeight.w600,
                       ),

@@ -5,6 +5,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 
+import '../../core/constants/categories.dart';
 import '../../core/constants/form_definitions.dart';
 import '../../models/entry.dart';
 import '../../repositories/entry_repository.dart';
@@ -22,18 +23,8 @@ import 'local_attachment_preview_screen.dart';
 /// back to [EntryListScreen] first (per decision: "After Edit → Save:
 /// Return to the updated EntryDetailsScreen").
 ///
-/// Phase 12 adds, all conditional on the category actually having a
-/// password-marked field (see [CredentialFields.passwordField] — today
-/// only 'Share Market'; every other category renders exactly as before):
-/// - An "Updated By" metadata row alongside the existing Created/Last
-///   Updated rows (reads a reserved key from `Entry.data`; missing on
-///   older entries reads back as "—", never a crash).
-/// - A "Login Details" section showing Username (with Copy) and
-///   Current/Previous Password (masked, independently revealable, with
-///   Copy on the current one) — pulled out of the generic field loop so
-///   they aren't shown twice.
-/// - A polished delete-confirmation dialog naming the entry, plus a
-///   success Snackbar before popping.
+/// Credential fields use the dedicated login controls when the category
+/// defines a password field.
 class EntryDetailsScreen extends StatefulWidget {
   const EntryDetailsScreen({super.key, required this.entry});
 
@@ -183,7 +174,7 @@ class _EntryDetailsScreenState extends State<EntryDetailsScreen> {
     }).toList();
 
     return Scaffold(
-      appBar: AppBar(title: Text(_entry.category)),
+      appBar: AppBar(title: Text(categoryDisplayLabel(_entry.category))),
       body: Padding(
         padding: const EdgeInsets.all(16),
         child: Column(
