@@ -20,7 +20,7 @@ Store the family information you might need when you have no signal. Save bank a
 | **Attach a PDF or image** | Documents require an attachment when created. Files stay on that device and open inside the app. In encrypted mode, previews decode directly from memory. |
 | **Undo a deletion** | The Recycle Bin provides a 30-day restore window. Shared entries use deletion markers so an offline device can learn that an entry was removed when it reconnects. |
 
-The Flutter interface uses Material 3, a dashboard that adapts to phone and desktop widths, and reusable form definitions for Personal, Corporate, Share Market, Joint, Documents, and Information entries. Search runs locally and excludes password fields and internal password-history metadata. [Dashboard](app/lib/features/home/home_screen.dart) · [Form definitions](app/lib/core/constants/form_definitions.dart) · [Search](app/lib/features/search/search_screen.dart)
+The Flutter interface uses Material 3, a dashboard that adapts to phone and desktop widths, and reusable form definitions for Personal Info, Personal Accounts, Corporate, Share Market, Joint, Documents, and Information entries. Personal Info holds a person's details. Personal Accounts holds website or app logins and syncs them to members of the selected vault. Search runs locally and excludes password fields and internal password-history metadata. [Dashboard](app/lib/features/home/home_screen.dart) · [Form definitions](app/lib/core/constants/form_definitions.dart) · [Search](app/lib/features/search/search_screen.dart)
 
 ```mermaid
 sequenceDiagram
